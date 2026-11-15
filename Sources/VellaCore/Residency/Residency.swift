@@ -144,24 +144,32 @@ public func precisionBits(_ label: String) -> Double? {
 /// Best-effort estimate of what macOS can hand out right now without swapping, in MB (1e6 bytes, like `memory_mb`).
 /// A load-time check, not a guarantee: other processes and later inference allocations are not bounded by it.
 ///
-///     pages_mb  = (free − speculative + external (file-backed) + purgeable) × page size    disjoint populations
-///     level_mb  = kern.memorystatus_level / 100 × RAM                                      the kernel's pressure gauge
+///     reclaim   = free − speculative + purgeable + max(0, file-backed − file-cache floor)   given up without compressing
+///     compress  = max(0, inactive − file-backed − purgeable) × gain                         idle app memory, compressed
+///     gain      = 1 − occupied / stored in the compressor, at most ½ (½ while it is nearly empty)
+///     pages_mb  = (reclaim + compress) × page size
+///     level_mb  = (kern.memorystatus_level − 40) / 100 × RAM                                room above the swap zone
 ///     margin_mb = 10 % of RAM, at least 1 GB and at most 2 GB
-///     raw       = min(pages_mb, level_mb) − margin_mb                                      negative when already short
+///     raw       = min(pages_mb, level_mb) − margin_mb                                       negative when already short
 ///
-/// pages_mb is the binding term: it is what the kernel can hand out by dropping file cache, with no compression and no
-/// swap. level_mb is a loose ceiling only: on macOS `kern.memorystatus_level` (what `memory_pressure` prints as "memory
-/// free percentage") counts every uncompressed page, active and inactive app memory included, so it routinely reads
-/// 75–85 % while pages_mb is a fraction of that.
-/// inactive_count is not used: it overlaps purgeable and file-backed pages, and its anonymous remainder is compressed
-/// or swapped, not freed; compressing it feeds the compressor, which swaps out under pressure.
-/// The margin is capped because it guards a fixed amount (other processes growing between the check and the load, the
-/// active part of the file cache), not a share of RAM: an uncapped 10 % kept 13.7 GB back on a 128 GB Mac and refused a
-/// 2.3 GB load with 14 GB of free memory and file cache (report r-fe9ftf, 14 Nov 2026). Test hooks, re-read on every check: `VELLA_TEST_MEMORY_FILE` = JSON {"available_mb": N}
-/// (raw = N − what unloading the loaded models would free, so an unload gives back exactly what it took);
-/// `VELLA_TEST_VM_STATS` = JSON with the counters, `page_size` and `memorystatus_level` in place of the kernel's.
+/// File cache: the kernel stops dropping file pages once they fall to `vm.vm_page_filecache_min` (about a third of
+/// uncompressed memory) and compresses app memory instead, so only cache above that floor counts as given up for free.
+/// Compression is not swap: an idle app page compressed at the compressor's own ratio frees the rest of its page. Only
+/// inactive anonymous pages are counted (`inactive − file-backed − purgeable` is a lower bound for them), at no more
+/// than half a page each. Swap: macOS starts swapping compressed memory when the uncompressed share of RAM, which is
+/// `kern.memorystatus_level` (what `memory_pressure` prints as "memory free percentage"; it counts active and inactive
+/// app memory too), falls to around a third; level_mb keeps every load at least 40 % above that. The margin guards a
+/// fixed amount (other processes growing between the check and the load), not a share of RAM: an uncapped 10 % kept
+/// 13.7 GB back on a 128 GB Mac (report r-fe9ftf, 14 Nov 2026, refused 2.3 GB at 75 % free with swap nearly empty).
+/// Test hooks, re-read on every check: `VELLA_TEST_MEMORY_FILE` = JSON {"available_mb": N} (raw = N − what unloading
+/// the loaded models would free, so an unload gives back exactly what it took); `VELLA_TEST_VM_STATS` = JSON with the
+/// counters (`free_count`, `speculative_count`, `external_page_count`, `purgeable_count`, `inactive_count`,
+/// `compressor_page_count`, `total_uncompressed_pages_in_compressor`), `filecache_min`, `page_size` and
+/// `memorystatus_level` in place of the kernel's; a missing counter reads 0.
 public struct MemoryProbe {
     public static let headroomMB = 512.0
+    /// The `kern.memorystatus_level` percentage loads must leave above them: clear of the swap zone (about a third).
+    public static let swapLinePercent = 40.0
     public let totalMB: Double
     public var marginMB: Double { min(2000, max(1000, totalMB * 0.10)) }
     public let testFile: URL?
@@ -180,30 +188,56 @@ public struct MemoryProbe {
             return base - loadedMB
         }
         let counters = vmStatsFile.map { Self.json($0) ?? [:] }
-        return min(pagesMB(counters), levelPercent(counters) / 100 * totalMB) - marginMB
+        let pages = (counters.map(Self.pages) ?? Self.livePages()).map(Self.availableMB) ?? 0
+        return min(pages, (levelPercent(counters) - Self.swapLinePercent) / 100 * totalMB) - marginMB
     }
     private static func json(_ url: URL) -> [String: Any]? {
         (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     }
-    public static func reclaimableMB(free: Double, speculative: Double, external: Double, purgeable: Double, pageSize: Double) -> Double {
-        (max(0, free - speculative) + external + purgeable) * pageSize / 1e6
-    }
-    private func pagesMB(_ counters: [String: Any]?) -> Double {
-        if let counters {
-            func value(_ key: String) -> Double { (counters[key] as? NSNumber)?.doubleValue ?? 0 }
-            return Self.reclaimableMB(
-                free: value("free_count"), speculative: value("speculative_count"),
-                external: value("external_page_count"), purgeable: value("purgeable_count"), pageSize: value("page_size"))
+    /// The page counters the estimate reads (all in pages of `pageSize` bytes).
+    public struct Pages: Equatable {
+        public var free = 0.0, speculative = 0.0, external = 0.0, purgeable = 0.0, inactive = 0.0
+        public var compressorOccupied = 0.0, compressorStored = 0.0, fileCacheMin = 0.0, pageSize = 0.0
+        public init(
+            free: Double = 0, speculative: Double = 0, external: Double = 0, purgeable: Double = 0, inactive: Double = 0,
+            compressorOccupied: Double = 0, compressorStored: Double = 0, fileCacheMin: Double = 0, pageSize: Double = 0
+        ) {
+            self.free = free; self.speculative = speculative; self.external = external; self.purgeable = purgeable
+            self.inactive = inactive; self.compressorOccupied = compressorOccupied; self.compressorStored = compressorStored
+            self.fileCacheMin = fileCacheMin; self.pageSize = pageSize
         }
+    }
+    /// What these pages can hand out without swapping, in MB: reclaim + compress (see the type's formula).
+    public static func availableMB(_ p: Pages) -> Double {
+        let reclaim = max(0, p.free - p.speculative) + p.purgeable + max(0, p.external - p.fileCacheMin)
+        let gain = p.compressorStored >= 1000 ? min(0.5, max(0, 1 - p.compressorOccupied / p.compressorStored)) : 0.5
+        let compress = max(0, p.inactive - p.external - p.purgeable) * gain
+        return (reclaim + compress) * p.pageSize / 1e6
+    }
+    private static func pages(_ counters: [String: Any]) -> Pages {
+        func value(_ key: String) -> Double { (counters[key] as? NSNumber)?.doubleValue ?? 0 }
+        return Pages(
+            free: value("free_count"), speculative: value("speculative_count"), external: value("external_page_count"),
+            purgeable: value("purgeable_count"), inactive: value("inactive_count"),
+            compressorOccupied: value("compressor_page_count"), compressorStored: value("total_uncompressed_pages_in_compressor"),
+            fileCacheMin: value("filecache_min"), pageSize: value("page_size"))
+    }
+    private static func livePages() -> Pages? {
         var info = vm_statistics64_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let result = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
         }
-        guard result == KERN_SUCCESS else { return 0 }
-        return Self.reclaimableMB(
+        guard result == KERN_SUCCESS else { return nil }
+        // Unknown floor: count no file cache as free rather than all of it.
+        var floor: UInt64 = 0; var size = MemoryLayout<UInt64>.size
+        let fileCacheMin = sysctlbyname("vm.vm_page_filecache_min", &floor, &size, nil, 0) == 0
+            ? Double(floor) : Double(info.external_page_count)
+        return Pages(
             free: Double(info.free_count), speculative: Double(info.speculative_count),
             external: Double(info.external_page_count), purgeable: Double(info.purgeable_count),
+            inactive: Double(info.inactive_count), compressorOccupied: Double(info.compressor_page_count),
+            compressorStored: Double(info.total_uncompressed_pages_in_compressor), fileCacheMin: fileCacheMin,
             pageSize: Double(Self.kernelPageSize))
     }
     /// The kernel's VM page size (`vm_kernel_page_size`), which the page counts above are in.
