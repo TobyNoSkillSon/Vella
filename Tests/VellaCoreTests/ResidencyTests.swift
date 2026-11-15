@@ -85,15 +85,52 @@ final class ResidencyTests: XCTestCase {
         XCTAssertEqual(probe.rawAvailableMB(loadedMB: 2000), 3000)
         XCTAssertEqual(probe.availableMB(loadedMB: 9000), 0)
         let stats = dir.appendingPathComponent("vm.json")
-        // (1000 − 200 + 300 + 100) pages × 16,384 B = 19.66 MB; level 50 % of 32 GB = 16 GB; margin 3.2 GB.
+        // (1000 − 200 + 300 + 100) pages × 16,384 B = 19.66 MB; level 50 % of 32 GB = 16 GB; margin 2 GB (10 %, capped).
         try JSONSerialization.data(withJSONObject: [
             "free_count": 1000, "speculative_count": 200, "external_page_count": 300, "purgeable_count": 100,
             "page_size": 16384, "memorystatus_level": 50
         ]).write(to: stats)
         let vm = MemoryProbe(environment: ["VELLA_TEST_VM_STATS": stats.path], totalMB: 32000)
-        XCTAssertEqual(vm.rawAvailableMB(loadedMB: 0), 1200 * 16384 / 1e6 - 3200, accuracy: 0.001)
+        XCTAssertEqual(vm.rawAvailableMB(loadedMB: 0), 1200 * 16384 / 1e6 - 2000, accuracy: 0.001)
         XCTAssertEqual(MemoryProbe(environment: [:], totalMB: 8000).marginMB, 1000)
+        XCTAssertEqual(MemoryProbe(environment: [:], totalMB: 16000).marginMB, 1600)
+        XCTAssertEqual(MemoryProbe(environment: [:], totalMB: 137_439).marginMB, 2000)
         XCTAssertGreaterThan(MemoryProbe(environment: [:]).rawAvailableMB(loadedMB: 0), -100_000) // live kernel counters read
+    }
+
+    /// r-fe9ftf: on a 128 GB Mac with `memory_pressure` at 75 % free and swap nearly empty, Parakeet v3 Ultra BF16
+    /// (~2.3 GB) was refused with "~0.4 GB free": free + file cache was ~14.1 GB, but a 10 %-of-RAM margin kept 13.7 GB.
+    func testLargeMacWithFreeFileCacheAdmitsSmallLoadButStillRefusesSwap() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func probe(level: Int, free: Int, external: Int) throws -> MemoryProbe {
+            let stats = dir.appendingPathComponent("vm-\(level)-\(free)-\(external).json")
+            try JSONSerialization.data(withJSONObject: [
+                "free_count": free, "speculative_count": 300, "external_page_count": external, "purgeable_count": 6000,
+                "page_size": 16384, "memorystatus_level": level
+            ]).write(to: stats)
+            return MemoryProbe(environment: ["VELLA_TEST_VM_STATS": stats.path], totalMB: 137_438.953472)
+        }
+        // (120,000 − 300 + 735,000 + 6,000) pages × 16,384 B = 14,101.7 MB; level 75 % = 103 GB, so pages bind.
+        let reported = try probe(level: 75, free: 120_000, external: 735_000)
+        let raw = reported.rawAvailableMB(loadedMB: 0)
+        XCTAssertEqual(raw, 860_700 * 16384 / 1e6 - 2000, accuracy: 0.001)
+        XCTAssertLessThan(860_700 * 16384 / 1e6 - 137_438.953472 * 0.10, 400) // the old margin left the reported ~0.4 GB
+        let parakeet = ref("parakeet-v3-ultra", "BF16", memory: 1800)
+        guard case .admit(let evict, let need, _) = planAdmission(parakeet, loaded: [], rawAvailableMB: raw, allowSwap: false) else {
+            return XCTFail("a 2.3 GB load refused with 12 GB free beyond the margin")
+        }
+        XCTAssertEqual(evict, []); XCTAssertEqual(need, 2312)
+        // Still no swap: a load larger than free + file cache minus the margin is refused, whatever the gauge says.
+        var big = parakeet; big.memoryMB = 11_700
+        guard case .refuse(let message, _, _) = planAdmission(big, loaded: [], rawAvailableMB: raw, allowSwap: false) else {
+            return XCTFail("a load past free + file cache admitted")
+        }
+        XCTAssertTrue(message.contains("~12.1 GB free without swapping"), message)
+        // And the pressure gauge still caps it when it is the smaller figure (10 % of 128 GB = 13.7 GB, minus 2 GB).
+        let pressed = try probe(level: 10, free: 3_000_000, external: 1_000_000)
+        XCTAssertEqual(pressed.rawAvailableMB(loadedMB: 0), 13_743.8953472 - 2000, accuracy: 0.001)
     }
 
     func testKeepHotDefaultsDeadlinesAndSettingsDecoding() throws {

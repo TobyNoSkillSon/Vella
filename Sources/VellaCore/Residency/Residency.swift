@@ -146,17 +146,24 @@ public func precisionBits(_ label: String) -> Double? {
 ///
 ///     pages_mb  = (free − speculative + external (file-backed) + purgeable) × page size    disjoint populations
 ///     level_mb  = kern.memorystatus_level / 100 × RAM                                      the kernel's pressure gauge
-///     margin_mb = max(1 GB, 10 % of RAM)
+///     margin_mb = 10 % of RAM, at least 1 GB and at most 2 GB
 ///     raw       = min(pages_mb, level_mb) − margin_mb                                      negative when already short
 ///
+/// pages_mb is the binding term: it is what the kernel can hand out by dropping file cache, with no compression and no
+/// swap. level_mb is a loose ceiling only: on macOS `kern.memorystatus_level` (what `memory_pressure` prints as "memory
+/// free percentage") counts every uncompressed page, active and inactive app memory included, so it routinely reads
+/// 75–85 % while pages_mb is a fraction of that.
 /// inactive_count is not used: it overlaps purgeable and file-backed pages, and its anonymous remainder is compressed
-/// or swapped, not freed. Test hooks, re-read on every check: `VELLA_TEST_MEMORY_FILE` = JSON {"available_mb": N}
+/// or swapped, not freed; compressing it feeds the compressor, which swaps out under pressure.
+/// The margin is capped because it guards a fixed amount (other processes growing between the check and the load, the
+/// active part of the file cache), not a share of RAM: an uncapped 10 % kept 13.7 GB back on a 128 GB Mac and refused a
+/// 2.3 GB load with 14 GB of free memory and file cache (report r-fe9ftf, 14 Nov 2026). Test hooks, re-read on every check: `VELLA_TEST_MEMORY_FILE` = JSON {"available_mb": N}
 /// (raw = N − what unloading the loaded models would free, so an unload gives back exactly what it took);
 /// `VELLA_TEST_VM_STATS` = JSON with the counters, `page_size` and `memorystatus_level` in place of the kernel's.
 public struct MemoryProbe {
     public static let headroomMB = 512.0
     public let totalMB: Double
-    public var marginMB: Double { max(1000, totalMB * 0.10) }
+    public var marginMB: Double { min(2000, max(1000, totalMB * 0.10)) }
     public let testFile: URL?
     public let vmStatsFile: URL?
     public init(environment: [String: String] = ProcessInfo.processInfo.environment, totalMB: Double? = nil) {
