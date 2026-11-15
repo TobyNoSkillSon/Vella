@@ -148,7 +148,7 @@ public func precisionBits(_ label: String) -> Double? {
 ///     compress  = max(0, inactive − file-backed − purgeable) × gain                         idle app memory, compressed
 ///     gain      = 1 − occupied / stored in the compressor, at most ½ (½ while it is nearly empty)
 ///     pages_mb  = (reclaim + compress) × page size
-///     level_mb  = (kern.memorystatus_level − 40) / 100 × RAM                                room above the swap zone
+///     level_mb  = (kern.memorystatus_level − 40) / 100 × RAM                                backstop above high pressure
 ///     margin_mb = 10 % of RAM, at least 1 GB and at most 2 GB
 ///     raw       = min(pages_mb, level_mb) − margin_mb                                       negative when already short
 ///
@@ -156,9 +156,10 @@ public func precisionBits(_ label: String) -> Double? {
 /// uncompressed memory) and compresses app memory instead, so only cache above that floor counts as given up for free.
 /// Compression is not swap: an idle app page compressed at the compressor's own ratio frees the rest of its page. Only
 /// inactive anonymous pages are counted (`inactive − file-backed − purgeable` is a lower bound for them), at no more
-/// than half a page each. Swap: macOS starts swapping compressed memory when the uncompressed share of RAM, which is
-/// `kern.memorystatus_level` (what `memory_pressure` prints as "memory free percentage"; it counts active and inactive
-/// app memory too), falls to around a third; level_mb keeps every load at least 40 % above that. The margin guards a
+/// than half a page each. level_mb is a backstop, not a guarantee: `kern.memorystatus_level` (what `memory_pressure`
+/// prints as "memory free percentage") is the uncompressed share of RAM, active and inactive app memory included, so it
+/// reads 75–85 % on a busy Mac and pages_mb normally binds; no load may take it below 40 %, well into the pressure range
+/// where macOS compresses and swaps hardest (an engineering default, not a measured kernel threshold). The margin guards a
 /// fixed amount (other processes growing between the check and the load), not a share of RAM: an uncapped 10 % kept
 /// 13.7 GB back on a 128 GB Mac (report r-fe9ftf, 14 Nov 2026, refused 2.3 GB at 75 % free with swap nearly empty).
 /// Test hooks, re-read on every check: `VELLA_TEST_MEMORY_FILE` = JSON {"available_mb": N} (raw = N − what unloading
@@ -168,7 +169,7 @@ public func precisionBits(_ label: String) -> Double? {
 /// `memorystatus_level` in place of the kernel's; a missing counter reads 0.
 public struct MemoryProbe {
     public static let headroomMB = 512.0
-    /// The `kern.memorystatus_level` percentage loads must leave above them: clear of the swap zone (about a third).
+    /// The `kern.memorystatus_level` percentage no load may take the gauge below (a backstop; see the formula above).
     public static let swapLinePercent = 40.0
     public let totalMB: Double
     public var marginMB: Double { min(2000, max(1000, totalMB * 0.10)) }
