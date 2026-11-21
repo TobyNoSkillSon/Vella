@@ -74,7 +74,9 @@ bytes, which the public path meets for user names up to 31 characters; a longer 
 Vella trusts a `ready` only when its socket is one of those three paths, `app` is the matching edition, the socket is
 owned by the user with mode 0600 and not a link, and the connected peer runs as the user with the announced pid. With
 several editions ready, Vella borrows from the personal edition, then Heimdall T3, then the public one, and names the
-one it uses in its status ("via Heimdall T3").
+one it uses in its status ("via Heimdall T3"). Vella watches each announcing process: one that exits without `gone`
+(a crash) is dropped when it exits, so the next running edition serves at once. A request keeps the socket and that
+edition's pid together through its `busy` retries, whichever edition announces meanwhile.
 
 One connection per request. Request: one JSON line, then raw audio:
 

@@ -145,6 +145,10 @@ private final class TestRegistrar: ShortcutRegistrar {
         let own: OwnModel
         let lastDictation: () -> LastDictationStatus?
         let borrowChanges: () -> [String?]
+        /// The process with this pid exits (what the exit watch reports).
+        let exit: (Int) -> Void
+        /// The pids being watched.
+        let watched: () -> Set<Int>
     }
     private func rig(timeout: Double? = nil) throws -> Rig {
         let bus = MemoryHeimdallBus()
@@ -160,11 +164,24 @@ private final class TestRegistrar: ShortcutRegistrar {
         var changes: [String?] = []
         link.onLastDictation = { last = $0 }
         link.onBorrowChange = { now, _ in changes.append(now) }
+        link.familyName = { _ in "Parakeet v3 Ultra" }
+        var exits: [Int: @MainActor () -> Void] = [:]
+        final class Token {
+            let release: () -> Void
+            init(_ release: @escaping () -> Void) { self.release = release }
+            deinit { release() }
+        }
+        link.watchExit = { pid, exited in
+            exits[pid] = exited
+            return Token { exits[pid] = nil }
+        }
         let own = OwnModel()
         let model = try controller(request: own.request)
         model.heimdall = link
         link.start()
-        return Rig(bus: bus, link: link, model: model, own: own, lastDictation: { last }, borrowChanges: { changes })
+        return Rig(
+            bus: bus, link: link, model: model, own: own, lastDictation: { last }, borrowChanges: { changes }, exit: { exits[$0]?() },
+            watched: { Set(exits.keys) })
     }
     private func dictate(_ rig: Rig, model path: String = "/models/parakeet-ultra", source: DictationSource? = .heimdall) async throws {
         let s = try session(model: path, source: source)
@@ -443,6 +460,129 @@ private final class TestRegistrar: ShortcutRegistrar {
         XCTAssertEqual(r.link.presence, .present)
         XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.t3)
         XCTAssertEqual(r.link.borrow.ready?.socket, "/tmp/vh-t3.sock")
+        XCTAssertEqual(r.link.borrowLabel, "Parakeet v3 Ultra via Heimdall T3", "the header names the edition that serves")
+    }
+    /// Review of the T3 handover (21 Nov, neon S7 and opus N5): the personal build crashes after both announced. Reading
+    /// the menu header or the row changes nothing (no residency change from a getter); its process exiting hands over at
+    /// once, with no request or menu: the header names Heimdall T3, and the crashed one's failure and its reason go
+    /// with it.
+    func testAPersonalBuildCrashingLaterHandsOverToHeimdallT3OnItsExit() async throws {
+        let server = try FakeHeimdallServer(reply: .ok("from t3")); defer { server.stop() }
+        let r = try rig(); defer { r.model.shutdown() }
+        var personalAlive = true
+        r.link.processAlive = { $0 == 999_998 ? personalAlive : true }
+        r.bus.ready("/tmp/vh-stale-\(UUID().uuidString.prefix(6)).sock", pid: 999_998)
+        try await dictate(r)
+        XCTAssertEqual(r.lastDictation()?.fallback, "connect")
+        XCTAssertEqual(r.link.borrow.lastFailure, "connect")
+        r.bus.ready(server.path, app: HeimdallApp.t3)
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.personal, "both running: the personal build serves")
+        XCTAssertEqual(r.link.borrow.label, "unavailable", "T3 announcing leaves the personal build's failure standing")
+        XCTAssertEqual(r.watched(), [999_998, Int(getpid())], "each running edition is watched")
+        let changes = r.borrowChanges()
+        personalAlive = false
+        _ = r.link.presence
+        _ = r.link.borrowLabel
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.personal, "a getter never changes the borrow")
+        XCTAssertEqual(r.borrowChanges(), changes)
+        r.exit(999_998)
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.t3)
+        XCTAssertEqual(r.link.borrow.label, "ready")
+        XCTAssertNil(r.link.borrow.lastFailure, "the crashed edition's failure goes with it")
+        XCTAssertEqual(r.link.presence, .present)
+        XCTAssertEqual(r.link.borrowLabel, "Parakeet v3 Ultra via Heimdall T3")
+        XCTAssertEqual(r.borrowChanges().last, HeimdallNames.sharedModel, "dictation borrows again")
+        XCTAssertEqual(r.watched(), [Int(getpid())], "the exited one is no longer watched")
+        try await dictate(r)
+        XCTAssertEqual(r.model.lastText, "from t3")
+        XCTAssertEqual(r.lastDictation()?.path, "heimdall")
+    }
+    /// Review of the T3 handover (21 Nov, sol S5): the personal build crashes after both announced and nothing else
+    /// happens (no exit report, no menu, no dictation). A file request still goes to the running Heimdall T3, not the
+    /// crashed build's socket.
+    func testAFileRequestAfterThePersonalBuildCrashedGoesToTheRunningHeimdallT3() async throws {
+        let server = try FakeHeimdallServer(reply: .ok("file via t3")); defer { server.stop() }
+        let r = try rig(); defer { r.model.shutdown() }
+        var personalAlive = true
+        r.link.processAlive = { $0 == 999_998 ? personalAlive : true }
+        r.bus.ready(server.path, app: HeimdallApp.t3)
+        r.bus.ready("/tmp/vh-personal-\(UUID().uuidString.prefix(6)).sock", pid: 999_998)
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.personal)
+        personalAlive = false
+        let shared = APIModel(id: HeimdallNames.sharedModel, name: "Parakeet v3 Ultra", precision: "", path: "")
+        XCTAssertEqual(r.link.fileSocket(for: shared, options: TranscriptionOptions(), vocabularyWords: { 0 }), server.path)
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.t3)
+        var heimdallOnly = shared; heimdallOnly.heimdallOnly = true
+        XCTAssertEqual(r.link.fileSocket(for: heimdallOnly, options: TranscriptionOptions(), vocabularyWords: { nil }), server.path)
+        XCTAssertNil(
+            r.link.fileSocket(for: shared, options: TranscriptionOptions(), vocabularyWords: { 3 }), "the user's vocabulary: Vella's own model")
+        XCTAssertNil(r.link.fileSocket(for: heimdallOnly, options: TranscriptionOptions(words: ["Vella"]), vocabularyWords: { 0 }))
+        let text = try await r.link.transcribe(samples: [Float](repeating: 0.1, count: 16_000), socket: server.path, marksFailure: false)
+        XCTAssertEqual(text, "file via t3")
+        r.link.labRoute = .heimdall
+        XCTAssertNil(r.link.fileSocket(for: shared, options: TranscriptionOptions(), vocabularyWords: { 0 }), "never in lab runs")
+    }
+    /// Review of the T3 handover (21 Nov, sol S6): Heimdall T3 replies busy and the personal build announces during the
+    /// pause. The retry still goes to T3's socket with T3's pid as the expected peer, and a failure there is T3's, not
+    /// the personal build's. A socket no running edition announces any more is not connected to at all.
+    func testABusyRetryKeepsTheSocketAndPidItAskedTogether() async throws {
+        let server = try FakeHeimdallServer(reply: .ok("")); defer { server.stop() } // T3's socket file (replies come from `exchange`)
+        let r = try rig(); defer { r.model.shutdown() }
+        r.link.processAlive = { _ in true }
+        let t3 = server.path
+        r.bus.ready(t3, app: HeimdallApp.t3)
+        var asked: [(socket: String, peer: Int32?)] = []
+        var finally: Result<HeimdallTranscript, Error> = .success(.init(text: "after busy"))
+        r.link.exchange = { [bus = r.bus] socket, _, peer in
+            asked.append((socket, peer))
+            if asked.count == 1 {
+                bus.ready("/tmp/vh-personal-\(UUID().uuidString.prefix(6)).sock", pid: 999_997)
+                throw HeimdallASRError.rejected("busy")
+            }
+            return try finally.get()
+        }
+        let samples = [Float](repeating: 0.1, count: 16_000)
+        let text = try await r.link.transcribe(samples: samples, socket: t3)
+        XCTAssertEqual(text, "after busy")
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.personal, "the personal build is the one in use now")
+        XCTAssertEqual(asked.map(\.socket), [t3, t3])
+        XCTAssertEqual(asked.map(\.peer), [getpid(), getpid()], "T3's pid on every attempt")
+        // Busy, then T3 fails: the personal build stays available.
+        asked = []
+        r.bus.ready(t3, app: HeimdallApp.t3)
+        finally = .failure(HeimdallASRError.connect("closed"))
+        do { _ = try await r.link.transcribe(samples: samples, socket: t3); XCTFail("T3 failed") } catch {}
+        XCTAssertEqual(asked.map(\.peer), [getpid(), getpid()])
+        XCTAssertEqual(r.link.borrow.label, "ready", "T3's failure does not disable the personal build")
+        // Busy, then T3 leaves during the pause: the retry connects nowhere.
+        asked = []
+        r.link.exchange = { [bus = r.bus] socket, _, peer in
+            asked.append((socket, peer))
+            bus.gone(app: HeimdallApp.t3)
+            throw HeimdallASRError.rejected("busy")
+        }
+        do { _ = try await r.link.transcribe(samples: samples, socket: t3); XCTFail("T3 left") } catch {
+            XCTAssertEqual((error as? HeimdallASRError)?.code, "connect")
+        }
+        XCTAssertEqual(asked.count, 1, "no attempt at a socket no running edition announces")
+        XCTAssertEqual(r.link.borrow.label, "ready")
+    }
+    /// The real exit watch: a process that exits is reported on the main actor, and one already gone at once.
+    func testTheExitWatchReportsAProcessThatExits() async throws {
+        try Integration.require()
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["30"]
+        try sleeper.run()
+        let exited = expectation(description: "exit reported")
+        let watch = HeimdallLink.processExitWatch(pid: Int(sleeper.processIdentifier)) { exited.fulfill() }
+        sleeper.terminate()
+        await fulfillment(of: [exited], timeout: 5)
+        sleeper.waitUntilExit()
+        let gone = expectation(description: "an exited process is reported at once")
+        let late = HeimdallLink.processExitWatch(pid: Int(sleeper.processIdentifier)) { gone.fulfill() }
+        await fulfillment(of: [gone], timeout: 5)
+        withExtendedLifetime((watch, late)) {}
     }
     func testTestsAndBareBinariesNeverReachARealHeimdall() throws {
         let model = try controller(); defer { model.shutdown() }

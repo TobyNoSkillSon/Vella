@@ -116,17 +116,11 @@ import VellaCore
         }
         // Files share Heimdall's Parakeet v3 Ultra like dictation does, when that loses nothing (no vocabulary to apply).
         let vocabulary = runtime.support.appendingPathComponent("vocabulary.json")
+        // The same live choice as dictation (HeimdallLink.fileSocket): a crashed edition is dropped first. Only
+        // Heimdall's copy exists: the user's vocabulary cannot apply either way (as in dictation); words added for this
+        // request still refuse Heimdall, and the request then says so.
         transcriber.heimdallSocket = { [weak model] api, options in
-            guard let link = model?.heimdall, link.labRoute == nil else { return nil }
-            // Only Heimdall's copy exists: the user's vocabulary cannot apply either way (as in dictation); words
-            // added for this request still refuse Heimdall, and the request then says so.
-            if api.heimdallOnly { return options.words.isEmpty ? link.borrow.socket(for: api.id) : nil }
-            guard
-                APITranscriber.sharesHeimdall(
-                    model: api.id, options: options, borrowing: link.borrowingFamily,
-                    vocabularyWords: options.vocabulary ? TranscriptionControls.vocabularyWordCount(at: vocabulary) : 0)
-            else { return nil }
-            return link.borrow.socket(for: api.id)
+            model?.heimdall?.fileSocket(for: api, options: options) { TranscriptionControls.vocabularyWordCount(at: vocabulary) }
         }
         transcriber.heimdallTranscribe = { [weak model] wav, socket in
             guard let link = model?.heimdall else { throw HeimdallASRError.connect("link") }

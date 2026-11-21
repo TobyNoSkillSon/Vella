@@ -59,15 +59,17 @@ public struct HeimdallBorrowState: Equatable, Sendable {
             readies[app] = nil
         }
         // A failure belongs to the Heimdall in use: a new `ready` from it, or a change to another one, clears it; the
-        // other edition announcing leaves it standing.
-        if (announcement.state == .ready && ready?.app == app) || before?.app != ready?.app || before?.pid != ready?.pid {
+        // other edition announcing leaves it standing. The last one leaving keeps its reason (status: absent, and why).
+        let handover = before?.app != ready?.app || before?.pid != ready?.pid
+        if (announcement.state == .ready && ready?.app == app) || handover {
             unavailable = false
-            if announcement.state == .ready { lastFailure = nil }
+            if announcement.state == .ready || ready != nil { lastFailure = nil }
         }
     }
     /// Drops each edition's `ready` whose process no longer runs (a crash posts no `gone`), so the Heimdall in use is a
     /// running one: the running edition first, then personal, T3 and the alpha among those that run. A change of the
-    /// Heimdall in use clears the old one's failure, as a `gone` does. Returns whether the Heimdall in use changed.
+    /// Heimdall in use clears the old one's failure and its reason, as a `gone` does. Returns whether the Heimdall in use
+    /// changed.
     @discardableResult
     public mutating func prune(running: (Int) -> Bool) -> Bool {
         let before = ready
@@ -76,7 +78,13 @@ public struct HeimdallBorrowState: Equatable, Sendable {
         }
         guard before?.app != ready?.app || before?.pid != ready?.pid else { return false }
         unavailable = false
+        if ready != nil { lastFailure = nil }
         return true
+    }
+    /// The announced `ready` whose socket this is (the one in use first), or nil when no running edition announced it:
+    /// a request carries that socket and its pid together, whatever another edition announces meanwhile.
+    public func announcement(socket: String) -> HeimdallAnnouncement? {
+        HeimdallApp.bundleIdentifiers.lazy.compactMap { readies[$0] }.first { $0.socket == socket }
     }
     /// A request to `announcement`'s Heimdall failed. A failure from an earlier Heimdall (it restarted and announced
     /// again while the request ran), or from the other edition, leaves the one in use available.

@@ -417,6 +417,41 @@ final class HeimdallSelectionTests: XCTestCase {
         XCTAssertTrue(state.prune(running: { _ in false }))
         XCTAssertNil(state.ready)
     }
+    /// Review of the T3 handover (21 Nov, neon S7): a change of the Heimdall in use, by a crash or a `gone`, clears the
+    /// old one's failure reason too (status no longer shows the crashed edition's failure beside the running one); the
+    /// last Heimdall leaving keeps its reason (absent, and why the last request fell back).
+    func testAHandoverClearsTheOldHeimdallsFailureReason() {
+        func r(_ app: String, _ pid: Int) -> HeimdallAnnouncement { .init(state: .ready, socket: "/\(pid)", model: HeimdallNames.sharedModel, pid: pid, app: app) }
+        var state = HeimdallBorrowState()
+        state.receive(r(HeimdallApp.t3, 20))
+        state.receive(r(HeimdallApp.personal, 10))
+        state.failed("connect", for: state.ready)
+        state.receive(r(HeimdallApp.publicAlpha, 30))
+        XCTAssertEqual(state.lastFailure, "connect", "another edition announcing leaves it")
+        XCTAssertTrue(state.prune(running: { $0 != 10 }))
+        XCTAssertNil(state.lastFailure, "the crashed personal build's reason goes with it")
+        state.failed("timeout", for: state.ready)
+        state.receive(.init(state: .gone, socket: "", model: "", pid: 20, app: HeimdallApp.t3))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.publicAlpha)
+        XCTAssertNil(state.lastFailure, "a gone handing over clears it as well")
+        state.failed("busy", for: state.ready)
+        XCTAssertTrue(state.prune(running: { _ in false }))
+        XCTAssertEqual(state.label, "absent")
+        XCTAssertEqual(state.lastFailure, "busy", "the last one leaving keeps its reason")
+    }
+    /// A request carries its socket and that socket's pid together: the `ready` that announced the socket, whichever
+    /// edition is in use; none for a socket no running edition announces.
+    func testTheAnnouncementForASocket() {
+        func r(_ app: String, _ pid: Int) -> HeimdallAnnouncement { .init(state: .ready, socket: "/\(pid)", model: HeimdallNames.sharedModel, pid: pid, app: app) }
+        var state = HeimdallBorrowState()
+        state.receive(r(HeimdallApp.t3, 20))
+        state.receive(r(HeimdallApp.personal, 10))
+        XCTAssertEqual(state.announcement(socket: "/20")?.pid, 20)
+        XCTAssertEqual(state.announcement(socket: "/10")?.app, HeimdallApp.personal)
+        XCTAssertNil(state.announcement(socket: "/30"))
+        state.receive(.init(state: .gone, socket: "", model: "", pid: 20, app: HeimdallApp.t3))
+        XCTAssertNil(state.announcement(socket: "/20"))
+    }
     func testOnlyAUserWhoNeverChoseGetsHeimdallByDefault() {
         let fresh = Configuration(model: "")
         XCTAssertEqual(effectiveDictationSource(fresh, heimdallDetected: true), .heimdall)
