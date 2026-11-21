@@ -75,7 +75,7 @@ import VellaCore
     }
     /// Which announced `ready`s Vella will send audio to (any local process can post the notification): the announcing
     /// edition's own fixed socket path, a socket owned by this user and closed to others, from a process signed as that
-    /// edition. So the personal build and the public alpha can never be taken for each other.
+    /// edition. So no edition (personal, T3, public alpha) can ever be taken for another.
     var acceptAnnouncement: (HeimdallAnnouncement) -> Bool = { HeimdallLink.trusted($0) }
     nonisolated static func trusted(
         _ a: HeimdallAnnouncement, home: String = NSHomeDirectory(),

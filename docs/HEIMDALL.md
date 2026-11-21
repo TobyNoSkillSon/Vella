@@ -58,21 +58,23 @@ Heimdall announces itself with `dev.heimdall.asr` (object `"dev.heimdall"`) when
 it stops, and in reply to Vella's `dev.vella.asr.query`. userInfo: `v` 1, `state` (`ready` | `gone`), `socket`
 (absolute path, mode 0600), `model` (`parakeet-v3-ultra`), `pid`, `sent`, `app` (the announcing edition's app ID).
 
-The socket has one fixed folder per edition, chosen by the build's edition, never by the movable data folder, so the
-two editions never share app data or answer for each other:
+The socket has one fixed folder per edition, chosen by the build's edition, never by the movable data folder, so no
+two editions share app data or answer for each other:
 
 | edition | app ID | socket |
 |---|---|---|
 | personal | `dev.heimdall.app` | `~/Library/Application Support/Heimdall/asr.sock` (the original profile folder; after a home move it is the link to the new place) |
+| T3 | `dev.heimdall.t3app` | `~/Library/Application Support/dev.heimdall.t3app/asr.sock` |
 | public | `com.tobynoskillson.heimdall` | `~/Library/Application Support/com.tobynoskillson.heimdall/asr.sock` (beside `home.json`) |
 
 A lab or test run on its own `--data` keeps the socket in that folder. Path limit: macOS socket paths are under 104
 bytes, which the public path meets for user names up to 31 characters; a longer name makes the socket refuse to start
 (logged, retried every 30 s) and Vella keeps its own model.
 
-Vella trusts a `ready` only when its socket is one of those two paths, `app` is the matching edition, the socket is
+Vella trusts a `ready` only when its socket is one of those three paths, `app` is the matching edition, the socket is
 owned by the user with mode 0600 and not a link, and the connected peer runs as the user with the announced pid. With
-both editions ready, Vella borrows from the personal edition and names the one it uses in its status.
+several editions ready, Vella borrows from the personal edition, then Heimdall T3, then the public one, and names the
+one it uses in its status ("via Heimdall T3").
 
 One connection per request. Request: one JSON line, then raw audio:
 

@@ -333,7 +333,7 @@ private final class TestRegistrar: ShortcutRegistrar {
     }
 
     /// Each edition is trusted only at its own fixed path and only from a process signed as that edition, so the
-    /// personal build and the public alpha can never be taken for each other.
+    /// personal build, Heimdall T3 and the public alpha can never be taken for each other.
     func testEachEditionIsTrustedOnlyAtItsOwnPathWithItsOwnSignature() throws {
         let home = "/tmp/vh-h-\(UUID().uuidString.prefix(6))" // short: socket paths stay under 104 bytes
         defer { try? FileManager.default.removeItem(atPath: home) }
@@ -346,8 +346,10 @@ private final class TestRegistrar: ShortcutRegistrar {
         }
         let personal = HeimdallApp.socketPath(app: HeimdallApp.personal, home: home)!
         let alpha = HeimdallApp.socketPath(app: HeimdallApp.publicAlpha, home: home)!
-        XCTAssertNotEqual(personal, alpha)
+        let t3 = HeimdallApp.socketPath(app: HeimdallApp.t3, home: home)!
+        XCTAssertEqual(Set([personal, alpha, t3]).count, 3)
         XCTAssertFalse(alpha.contains("/Heimdall/"), "the public alpha never uses the personal edition's folder")
+        XCTAssertFalse(t3.contains("/Heimdall/"), "Heimdall T3 never uses the personal edition's folder")
         let signedAs: (String) -> (Int) -> String? = { app in { _ in app } }
         func a(_ socket: String, _ app: String) -> HeimdallAnnouncement { .init(state: .ready, socket: socket, model: HeimdallNames.sharedModel, pid: 42, app: app) }
         XCTAssertTrue(HeimdallLink.trusted(a(personal, HeimdallApp.personal), home: home, identity: signedAs(HeimdallApp.personal)))
@@ -361,6 +363,16 @@ private final class TestRegistrar: ShortcutRegistrar {
         XCTAssertFalse(
             HeimdallLink.trusted(a(personal, HeimdallApp.personal), home: home, identity: signedAs(HeimdallApp.publicAlpha)),
             "a process signed as the other edition")
+        XCTAssertTrue(HeimdallLink.trusted(a(t3, HeimdallApp.t3), home: home, identity: signedAs(HeimdallApp.t3)))
+        XCTAssertFalse(
+            HeimdallLink.trusted(a(personal, HeimdallApp.t3), home: home, identity: signedAs(HeimdallApp.t3)),
+            "T3 announcing the personal socket")
+        XCTAssertFalse(
+            HeimdallLink.trusted(a(t3, HeimdallApp.personal), home: home, identity: signedAs(HeimdallApp.personal)),
+            "the personal build announcing T3's socket")
+        XCTAssertFalse(
+            HeimdallLink.trusted(a(t3, HeimdallApp.t3), home: home, identity: signedAs(HeimdallApp.personal)),
+            "a process signed as the personal build announcing as T3")
         XCTAssertFalse(HeimdallLink.trusted(a(personal, HeimdallApp.personal), home: home, identity: { _ in nil }), "an unsigned process")
         XCTAssertNil(
             HeimdallAnnouncement(userInfo: ["v": 1, "state": "ready", "socket": personal, "model": "parakeet-v3-ultra", "pid": 42]),
