@@ -432,6 +432,18 @@ private final class TestRegistrar: ShortcutRegistrar {
         r.bus.ready("/tmp/vh-crashed.sock")
         XCTAssertEqual(r.link.presence, .present)
     }
+    /// Toby's history (21 Nov): the running Heimdall first. A personal build that crashed without saying gone gives way
+    /// to the running Heimdall T3: present, named, and its socket is the one dictation uses.
+    func testACrashedPersonalBuildGivesWayToTheRunningHeimdallT3() {
+        let r = try? rig(); defer { r?.model.shutdown() }
+        guard let r else { return XCTFail() }
+        r.link.processAlive = { $0 != 999_998 }
+        r.bus.ready("/tmp/vh-t3.sock", app: HeimdallApp.t3)
+        r.bus.ready("/tmp/vh-personal.sock", pid: 999_998)
+        XCTAssertEqual(r.link.presence, .present)
+        XCTAssertEqual(r.link.borrow.ready?.app, HeimdallApp.t3)
+        XCTAssertEqual(r.link.borrow.ready?.socket, "/tmp/vh-t3.sock")
+    }
     func testTestsAndBareBinariesNeverReachARealHeimdall() throws {
         let model = try controller(); defer { model.shutdown() }
         let delegate = AppDelegate(

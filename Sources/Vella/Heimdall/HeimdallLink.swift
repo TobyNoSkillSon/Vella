@@ -151,7 +151,13 @@ import VellaCore
     var detected: Bool { installed || answered }
     /// Whether the announcing process still runs (a crash posts no `gone`).
     var processAlive: (Int) -> Bool = { pid in kill(pid_t(pid), 0) == 0 || errno == EPERM }
+    /// Drops a crashed edition's `ready` (`HeimdallBorrowState.prune`), so a running Heimdall T3 or alpha serves instead of
+    /// a personal build that is gone; the borrow follows when the Heimdall in use changed.
+    private func dropCrashed() {
+        if borrow.prune(running: processAlive) { reevaluate() }
+    }
     var presence: HeimdallPresence {
+        dropCrashed()
         let answering = borrow.ready.map { $0.pid.map(processAlive) ?? true } ?? false
         return .of(installed: installed || answered, ready: answering, unavailable: borrow.unavailable)
     }
@@ -162,6 +168,7 @@ import VellaCore
     /// Heimdall's state changed (`residency`: tell the runtime, which unloads Vella's copy or restores its launch set),
     /// or the selection did (state only: a model the user just chose and loaded is theirs until Heimdall next announces).
     func reevaluate(residency: Bool = true) {
+        borrow.prune(running: processAlive)
         let before = borrowingFamily
         borrowingFamily = heimdallChosen && borrow.socket(for: HeimdallNames.sharedModel) != nil ? HeimdallNames.sharedModel : nil
         if residency, borrowingFamily != before { onBorrowChange?(borrowingFamily, before) }
@@ -179,6 +186,7 @@ import VellaCore
     /// The socket a dictation recorded with `config` goes to, or nil for Vella's own model.
     func socket(for config: Configuration) -> String? {
         if labRoute == .own { return nil }
+        dropCrashed()
         guard config.mode == .dictation else { return nil }
         if labRoute == .heimdall { return borrow.ready?.socket }
         guard source(for: config) == .heimdall else { return nil }

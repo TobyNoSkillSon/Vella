@@ -393,6 +393,30 @@ final class HeimdallSocketClientTests: XCTestCase {
 
 /// The "from Heimdall" row's choice rules (HeimdallSelection.swift).
 final class HeimdallSelectionTests: XCTestCase {
+    /// Toby's history (21 Nov): Vella prefers the running Heimdall, then personal, T3 and the alpha. A personal build
+    /// that crashed (no `gone`) gives way to a running Heimdall T3, and its failure goes with it; with every edition
+    /// running the personal one serves, then T3, then the alpha.
+    func testThePruneKeepsTheRunningHeimdallFirstThenPersonalT3Alpha() {
+        func r(_ app: String, _ pid: Int) -> HeimdallAnnouncement { .init(state: .ready, socket: "/\(pid)", model: HeimdallNames.sharedModel, pid: pid, app: app) }
+        var state = HeimdallBorrowState()
+        state.receive(r(HeimdallApp.publicAlpha, 30))
+        state.receive(r(HeimdallApp.t3, 20))
+        state.receive(r(HeimdallApp.personal, 10))
+        XCTAssertFalse(state.prune(running: { _ in true }), "all running: nothing dropped")
+        XCTAssertEqual(state.ready?.app, HeimdallApp.personal)
+        state.failed("connect", for: state.ready)
+        XCTAssertTrue(state.prune(running: { $0 != 10 }), "the personal build crashed")
+        XCTAssertEqual(state.ready?.app, HeimdallApp.t3, "the running Heimdall T3 serves")
+        XCTAssertFalse(state.unavailable, "the crashed one's failure goes with it")
+        XCTAssertEqual(state.socket(for: HeimdallNames.sharedModel), "/20")
+        XCTAssertTrue(state.prune(running: { $0 == 30 }))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.publicAlpha)
+        XCTAssertFalse(state.prune(running: { $0 == 30 }), "nothing more to drop")
+        state.receive(r(HeimdallApp.personal, 11))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.personal, "a restarted personal build serves again")
+        XCTAssertTrue(state.prune(running: { _ in false }))
+        XCTAssertNil(state.ready)
+    }
     func testOnlyAUserWhoNeverChoseGetsHeimdallByDefault() {
         let fresh = Configuration(model: "")
         XCTAssertEqual(effectiveDictationSource(fresh, heimdallDetected: true), .heimdall)

@@ -40,7 +40,8 @@ public struct HeimdallBorrowState: Equatable, Sendable {
     /// Each edition's last `ready` (a Mac can run the personal build, Heimdall T3 and the public alpha side by side).
     public private(set) var readies: [String: HeimdallAnnouncement] = [:]
     /// The `ready` Vella uses: the first ready edition in `HeimdallApp.bundleIdentifiers` order (personal, then T3,
-    /// then the alpha); nil: absent, or gone.
+    /// then the alpha); nil: absent, or gone. The app drops a crashed edition's `ready` first (`prune`), so the
+    /// running Heimdall serves before any order applies.
     public var ready: HeimdallAnnouncement? { HeimdallApp.bundleIdentifiers.lazy.compactMap { readies[$0] }.first }
     /// A request failed since that `ready`: Vella's own model serves until the next one.
     public private(set) var unavailable = false
@@ -63,6 +64,19 @@ public struct HeimdallBorrowState: Equatable, Sendable {
             unavailable = false
             if announcement.state == .ready { lastFailure = nil }
         }
+    }
+    /// Drops each edition's `ready` whose process no longer runs (a crash posts no `gone`), so the Heimdall in use is a
+    /// running one: the running edition first, then personal, T3 and the alpha among those that run. A change of the
+    /// Heimdall in use clears the old one's failure, as a `gone` does. Returns whether the Heimdall in use changed.
+    @discardableResult
+    public mutating func prune(running: (Int) -> Bool) -> Bool {
+        let before = ready
+        for (app, announcement) in readies {
+            if let pid = announcement.pid, !running(pid) { readies[app] = nil }
+        }
+        guard before?.app != ready?.app || before?.pid != ready?.pid else { return false }
+        unavailable = false
+        return true
     }
     /// A request to `announcement`'s Heimdall failed. A failure from an earlier Heimdall (it restarted and announced
     /// again while the request ran), or from the other edition, leaves the one in use available.
