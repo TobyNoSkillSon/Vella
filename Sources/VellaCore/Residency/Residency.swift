@@ -232,7 +232,8 @@ public struct MemoryProbe {
         guard result == KERN_SUCCESS else { return nil }
         // Unknown floor: count no file cache as free rather than all of it.
         var floor: UInt64 = 0; var size = MemoryLayout<UInt64>.size
-        let fileCacheMin = sysctlbyname("vm.vm_page_filecache_min", &floor, &size, nil, 0) == 0
+        let fileCacheMin =
+            sysctlbyname("vm.vm_page_filecache_min", &floor, &size, nil, 0) == 0
             ? Double(floor) : Double(info.external_page_count)
         return Pages(
             free: Double(info.free_count), speculative: Double(info.speculative_count),

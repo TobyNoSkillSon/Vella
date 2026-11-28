@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.2 (22 November 2026)
+
+- **A model that fits is no longer refused for memory.** On a 128 GB Mac with plenty free, Vella could say a 2.3 GB model had "~0.4 GB free" and refuse to load it. The check now counts file cache macOS can hand back and idle app memory it can compress, and keeps a safety margin of at most 2 GB instead of a tenth of your RAM. A load that would push your Mac into swap is still refused. 8 and 16 GB Macs keep the margin they had.
+- **Buy Me a Coffee** sits beside GitHub Sponsors in the README and the repository's Sponsor button.
+
 ## 2.2.1 (8 November 2026)
 
 - **Share Heimdall's model.** Models… has a **Parakeet v3 Ultra · from Heimdall** row (greyed when Heimdall is not on your Mac). Choose it and dictation uses the copy Heimdall already has in memory, so the two apps hold one copy instead of two. If Heimdall is quit, busy, missing or stops answering, that dictation uses Vella's own Parakeet v3 Ultra (if you downloaded it; otherwise Vella offers Get, never a silent download), and Vella goes back to Heimdall's copy when it returns. Without Heimdall nothing changes. A new install with Heimdall present starts on this row; a model you already chose stays your choice. Files you transcribe go to Heimdall's copy too when your vocabulary would not apply to them (and always when Vella has no copy of its own). Your vocabulary list does not apply to Heimdall's copy; choose Vella's own Parakeet v3 Ultra if you need it for dictation.
