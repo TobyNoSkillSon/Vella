@@ -85,15 +85,66 @@ final class ResidencyTests: XCTestCase {
         XCTAssertEqual(probe.rawAvailableMB(loadedMB: 2000), 3000)
         XCTAssertEqual(probe.availableMB(loadedMB: 9000), 0)
         let stats = dir.appendingPathComponent("vm.json")
-        // (1000 − 200 + 300 + 100) pages × 16,384 B = 19.66 MB; level 50 % of 32 GB = 16 GB; margin 3.2 GB.
+        // (1000 − 200 + 300 + 100) pages × 16,384 B = 19.66 MB; level 50 % of 32 GB = 16 GB; margin 2 GB (10 %, capped).
         try JSONSerialization.data(withJSONObject: [
             "free_count": 1000, "speculative_count": 200, "external_page_count": 300, "purgeable_count": 100,
             "page_size": 16384, "memorystatus_level": 50
         ]).write(to: stats)
         let vm = MemoryProbe(environment: ["VELLA_TEST_VM_STATS": stats.path], totalMB: 32000)
-        XCTAssertEqual(vm.rawAvailableMB(loadedMB: 0), 1200 * 16384 / 1e6 - 3200, accuracy: 0.001)
+        XCTAssertEqual(vm.rawAvailableMB(loadedMB: 0), 1200 * 16384 / 1e6 - 2000, accuracy: 0.001)
         XCTAssertEqual(MemoryProbe(environment: [:], totalMB: 8000).marginMB, 1000)
+        XCTAssertEqual(MemoryProbe(environment: [:], totalMB: 16000).marginMB, 1600)
+        XCTAssertEqual(MemoryProbe(environment: [:], totalMB: 137_439).marginMB, 2000)
         XCTAssertGreaterThan(MemoryProbe(environment: [:]).rawAvailableMB(loadedMB: 0), -100_000) // live kernel counters read
+    }
+
+    /// r-fe9ftf, 14 Nov 2026, a 128 GB M5 Max: `memory_pressure` at 75 % free, swap ~3 MB used, and Parakeet v3 Ultra
+    /// BF16 (~2.3 GB) refused with "~0.4 GB free". Old estimate: free + all file cache (~14.1 GB) − 10 % of RAM (13.7 GB).
+    /// The page split below is that picture with today's proportions (half of the uncompressed pages inactive, the
+    /// file-cache floor at 36 % of uncompressed memory, compressor ratio 2.9), measured on the same Mac on 15 Nov.
+    func testReportedLargeMacPictureAdmitsSmallLoadAndStillRefusesSwap() throws {
+        let ram = 137_438.953472, page = 16384.0
+        let reported = MemoryProbe.Pages(
+            free: 120_000, speculative: 300, external: 735_000, purgeable: 6_000, inactive: 3_085_000,
+            compressorOccupied: 28_000, compressorStored: 80_000, fileCacheMin: 2_250_000, pageSize: page)
+        // The old figure, reproduced: (free − speculative + file-backed + purgeable) − 10 % of RAM ≈ 0.4 GB.
+        XCTAssertEqual(860_700 * page / 1e6 - ram * 0.10, 357.8, accuracy: 0.1)
+        // Now: free + purgeable (file cache is under its floor), plus half of the idle app pages compressed.
+        let pages = MemoryProbe.availableMB(reported)
+        XCTAssertEqual(pages, (125_700 + 2_344_000 * 0.5) * page / 1e6, accuracy: 0.001)
+        let probe = try vmStats(reported, level: 75, totalMB: ram)
+        XCTAssertEqual(probe.rawAvailableMB(loadedMB: 0), pages - 2000, accuracy: 0.001) // 19.3 GB; level allows 48 GB
+        let parakeet = ref("parakeet-v3-ultra", "BF16", memory: 1800)
+        guard case .admit(let evict, let need, _) = planAdmission(parakeet, loaded: [], rawAvailableMB: probe.rawAvailableMB(loadedMB: 0), allowSwap: false) else {
+            return XCTFail("the reported 2.3 GB load is still refused")
+        }
+        XCTAssertEqual(evict, []); XCTAssertEqual(need, 2312)
+
+        // Near the swap zone the gauge decides, however many pages look reclaimable: 42 % leaves 2 % of RAM, minus 2 GB.
+        let pressed = try vmStats(reported, level: 42, totalMB: ram).rawAvailableMB(loadedMB: 0)
+        XCTAssertEqual(pressed, 0.02 * ram - 2000, accuracy: 0.001)
+        guard case .refuse(let message, _, _) = planAdmission(parakeet, loaded: [], rawAvailableMB: pressed, allowSwap: false) else {
+            return XCTFail("a load into the swap zone admitted")
+        }
+        XCTAssertTrue(message.contains("~0.7 GB free without swapping"), message)
+        // File cache at its floor and no idle app memory: only free + purgeable count (the old estimate said ~14 GB).
+        var cacheAtFloor = reported; cacheAtFloor.fileCacheMin = 735_000; cacheAtFloor.inactive = 741_000
+        XCTAssertEqual(MemoryProbe.availableMB(cacheAtFloor), 125_700 * page / 1e6, accuracy: 0.001)
+        // File cache above its floor counts; idle pages that barely compress count for little.
+        var cached = cacheAtFloor; cached.fileCacheMin = 635_000; cached.inactive = 841_000; cached.compressorOccupied = 72_000
+        XCTAssertEqual(MemoryProbe.availableMB(cached), (125_700 + 100_000 + 100_000 * 0.1) * page / 1e6, accuracy: 0.001)
+    }
+
+    private func vmStats(_ p: MemoryProbe.Pages, level: Int, totalMB: Double) throws -> MemoryProbe {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("vm-\(UUID()).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        try JSONSerialization.data(withJSONObject: [
+            "free_count": p.free, "speculative_count": p.speculative, "external_page_count": p.external,
+            "purgeable_count": p.purgeable, "inactive_count": p.inactive, "compressor_page_count": p.compressorOccupied,
+            "total_uncompressed_pages_in_compressor": p.compressorStored, "filecache_min": p.fileCacheMin,
+            "page_size": p.pageSize, "memorystatus_level": level
+        ]).write(to: file)
+        return MemoryProbe(environment: ["VELLA_TEST_VM_STATS": file.path], totalMB: totalMB)
     }
 
     func testKeepHotDefaultsDeadlinesAndSettingsDecoding() throws {
