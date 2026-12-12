@@ -372,9 +372,18 @@ final class Worker {
                     applied["vocabulary_dropped"] = nemotron.lastGuardDropped.count + nemotron.lastListDropped.count
                 }
                 Stream.gpu.synchronize()
-                return output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Self.loopGuarded(output.text, model: model, applied: &applied)
             }
         }
+    }
+    /// Every model's text passes NVIDIA's loop guardrail and counts into `loops` (r-amtrg3). Nemotron already ran it per
+    /// chunk and counted its own loops, so its text is only trimmed.
+    static func loopGuarded(_ text: String, model: any STTGenerationModel, applied: inout [String: Any]) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model is NemotronTranscribeModel { return trimmed }
+        let guarded = NemotronTranscribeLoop.guarded(trimmed)
+        applied["loops"] = guarded.looped ? 1 : 0
+        return guarded.text
     }
     static let gpu: HelperStatus.GPU = {
         var size = 0

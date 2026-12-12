@@ -151,6 +151,18 @@ extension WorkerTests {
             #expect(L.cleanup("Plain text.") == "Plain text.")
         }
 
+        /// The word scan in front of the guardrail: loops of one to many words are found, ordinary repetition is not,
+        /// and unspaced text always reaches the full check.
+        @Test func guardedFindsLoopsOfAnyBlockLength() {
+            typealias L = NemotronTranscribeLoop
+            #expect(L.guarded(String(repeating: "ha ", count: 30)) == ("ha ", true))
+            let sentence = "This sentence has exactly eight words in it. "
+            #expect(L.guarded("Start. " + String(repeating: sentence, count: 25)).looped)
+            #expect(L.guarded(String(repeating: sentence, count: 19)) == (String(repeating: sentence, count: 19), false))
+            #expect(L.guarded(String(repeating: "你好", count: 150)) == ("你好", true))
+            #expect(L.guarded("Plain text.") == ("Plain text.", false))
+        }
+
         /// Decoding stops at a loop instead of running to the token limit, and keeps one copy of the block.
         @Test func tokenLoopIsDetectedAndCut() {
             typealias L = NemotronTranscribeLoop
