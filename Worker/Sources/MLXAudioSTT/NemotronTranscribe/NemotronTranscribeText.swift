@@ -142,6 +142,34 @@ public enum NemotronTranscribeLoop {
         return s
     }
 
+    /// The guardrail for any model's finished text (r-amtrg3: Qwen3-ASR repeated a two-word Turkish phrase about 120
+    /// times while `loops` stayed 0): the text with each run collapsed to one copy, and whether it held a run. A cheap
+    /// word scan decides first, so ordinary text never pays for the regular expressions (about 1 s on 20,000
+    /// characters); text with a very long unspaced stretch (scripts written without spaces) always gets the full check.
+    public static func guarded(_ text: String) -> (text: String, looped: Bool) {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        guard words.contains(where: { $0.count > 200 }) || repeatsWords(words) else { return (text, false) }
+        let cleaned = cleanup(text)
+        return (cleaned, cleaned != text)
+    }
+
+    /// Whether some block of at most `maxPeriod` words repeats at least `minRepeats` times in a row.
+    static func repeatsWords(_ words: [Substring]) -> Bool {
+        let n = words.count
+        for period in 1 ... maxPeriod where period * minRepeats <= n {
+            var run = 0
+            for i in 0 ..< (n - period) {
+                if words[i] == words[i + period] {
+                    run += 1
+                    if run >= period * (minRepeats - 1) { return true }
+                } else {
+                    run = 0
+                }
+            }
+        }
+        return false
+    }
+
     /// Where a looping chunk is cut in two for a second try: the quietest 100 ms frame in its middle half, or nil
     /// when either half would be shorter than `minimumSeconds`.
     public static func split(_ samples: [Float], range: Range<Int>, sampleRate: Int = 16_000, minimumSeconds: Double = 4) -> Int? {

@@ -9,6 +9,19 @@ import VellaWire
 extension WorkerTests {
     /// The dictation worker's checkpoint admission rules and its wire helpers (CPU only).
     @Suite struct DictationWorker {
+        /// r-amtrg3: Qwen3-ASR (or any non-Nemotron model) looping a two-word phrase about 120 times is collapsed to one
+        /// copy and counted into `loops`, so the response warns; ordinary text passes unchanged with `loops` 0.
+        @Test func everyModelsLoopIsCollapsedAndCounted() {
+            let model = StubModel(URL(fileURLWithPath: "/tmp/qwen3-asr-1.7b"))
+            var applied: [String: Any] = [:]
+            let looped = " Merhaba. " + String(repeating: "Kültür Beden ", count: 120)
+            #expect(Worker.loopGuarded(looped, model: model, applied: &applied) == "Merhaba. Kültür Beden")
+            #expect(applied["loops"] as? Int == 1)
+            let plain = "Çık! Çık! Çık! Bu normal bir cümle, " + String(repeating: "evet ", count: 5) + "tamam."
+            #expect(Worker.loopGuarded(plain + "\n", model: model, applied: &applied) == plain)
+            #expect(applied["loops"] as? Int == 0)
+        }
+
         func folder(_ scratch: Scratch, _ name: String, config: String, files: [String: String] = ["model.safetensors": "w"]) throws -> URL {
             let url = try scratch.folder(name)
             try Data(config.utf8).write(to: url.appendingPathComponent("config.json"))
