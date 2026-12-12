@@ -93,7 +93,7 @@ sys.exit(73 if os.environ['CASE'] == 'producer-error' else 0)
     env = dict(os.environ, PATH=f'{root / "bin"}:' + os.environ['PATH'],
                HOME=str(root / 'home'), IDENTITY=identity, VELLA_SIGN_IDENTITY=identity,
                VELLA_SIGNING_SHA1=identity, KEYCHAIN=str(root / 'fake.keychain'),
-               VELLA_APP_PATH=str(root / 'absent.app'))
+               VELLA_APP_PATH=str(root / 'absent.app'), VELLA_INSTALLED_APP=str(root / 'absent-installed.app'))
     env.pop('VELLA_RELEASE_SYMBOLS_DIR', None)
     env.pop('VELLA_BUILD_VERSION', None)
     env.pop('VELLA_BUILD_NUMBER', None)
@@ -162,6 +162,33 @@ sys.exit(73 if os.environ['CASE'] == 'producer-error' else 0)
                 failures.append(f'{name}/{case}: exit {rc}, expected {expected}; stage preserved={preserved}; {output}')
             else:
                 print(f'{name}/{case}: passed (exit {rc})')
+    # The installed app's certificate guard: same certificate passes, another one refuses (unless allowed on purpose),
+    # an ad-hoc installation (no certificate) is the documented migration. Fake codesign writes the leaf certificate.
+    guard = build[build.index('# One certificate for every Vella'):build.index('if [[ "$IDENTITY" == "-" ]]; then')]
+    leaf = b'fixture leaf certificate'
+    import hashlib
+    leaf_sha1 = hashlib.sha1(leaf).hexdigest().upper()
+    fixture = root / 'bin' / 'codesign'
+    fixture.write_text(f'#!{sys.executable}\n' + r"""
+import os, sys
+if os.environ['CASE'] != 'adhoc':
+    prefix = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--extract-certificates='))
+    open(prefix + '0', 'wb').write(b'fixture leaf certificate')
+""")
+    fixture.chmod(0o755)
+    installed = root / 'installed.app'
+    installed.mkdir()
+    for case, identity_used, extra, expected in [
+            ('same', leaf_sha1.lower(), {}, 0), ('other', identity, {}, 1),
+            ('allowed', identity, {'VELLA_ALLOW_SIGNING_CHANGE': '1'}, 0), ('adhoc', identity, {}, 0),
+            ('absent', identity, {'VELLA_INSTALLED_APP': str(root / 'none.app')}, 0)]:
+        body = 'set -euo pipefail\n' + context + guard + 'echo guard-passed\n'
+        rc, output = run('installed-certificate', body, case,
+                         dict({'IDENTITY': identity_used, 'VELLA_INSTALLED_APP': str(installed)}, **extra))
+        if rc != expected or (expected == 0 and 'guard-passed' not in output):
+            failures.append(f'installed-certificate/{case}: exit {rc}, expected {expected}; {output}')
+        else:
+            print(f'installed-certificate/{case}: passed (exit {rc})')
 if failures:
     raise SystemExit('\n'.join(failures))
 print('pipefail: detached identity and rejection guards pass; producer errors fail closed; static spelling fixtures pass')

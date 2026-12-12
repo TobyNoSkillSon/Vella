@@ -33,6 +33,31 @@ if [[ "$IDENTITY" != "-" ]] && ! security find-identity -p codesigning | grep -F
   echo 'Configured signing identity is unavailable. Installation left unchanged.' >&2
   exit 1
 fi
+# One certificate for every Vella on this Mac: macOS ties Accessibility and Microphone grants to the installed app's
+# designated requirement, so a build signed by another certificate (an Apple Development build over the release
+# signature, or back) silently loses them and Settings still shows the old switch on.
+INSTALLED="${VELLA_INSTALLED_APP:-/Applications/Vella.app}"
+[[ -d "$INSTALLED" || -n "${VELLA_INSTALLED_APP:-}" ]] || INSTALLED="$HOME/Applications/Vella.app"
+if [[ "$IDENTITY" != "-" && -d "$INSTALLED" && "${VELLA_ALLOW_SIGNING_CHANGE:-0}" != "1" ]]; then
+  CERTS="$(mktemp -d)"
+  codesign -d --extract-certificates="$CERTS/cert" "$INSTALLED" >/dev/null 2>&1 || true
+  LEAF=""
+  if [[ -s "$CERTS/cert0" ]]; then LEAF="$(shasum -a 1 "$CERTS/cert0" | awk '{print toupper($1)}')"; fi
+  if [[ "$IDENTITY" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+    WANTED="$(tr 'a-f' 'A-F' <<<"$IDENTITY")"
+  else
+    security find-identity -p codesigning >"$CERTS/identities"
+    WANTED="$(awk -v name="\"$IDENTITY\"" 'index($0, name) {print toupper($2)}' "$CERTS/identities")"
+  fi
+  rm -rf "$CERTS"
+  # An ad-hoc installation has no certificate: moving it to a certificate is the documented one-time migration.
+  if [[ -n "$LEAF" ]] && ! grep -Fx -- "$LEAF" <<<"$WANTED" >/dev/null; then
+    echo "Refusing to sign with another certificate than the installed Vella's ($INSTALLED, certificate $LEAF):" \
+      'macOS would drop its Accessibility and Microphone grants. Put that certificate in the signing-identity file or' \
+      'VELLA_SIGN_IDENTITY, or set VELLA_ALLOW_SIGNING_CHANGE=1 to change it on purpose.' >&2
+    exit 1
+  fi
+fi
 if [[ "$IDENTITY" == "-" ]]; then
   echo 'Local ad-hoc build: replacing this build can invalidate macOS privacy permissions.' >&2
 fi
