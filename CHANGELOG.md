@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.3 (12 December 2026)
+
+- **Repeated phrases are caught for every model.** Qwen3-ASR and the other models could repeat a short phrase to the end of a segment without Vella noticing. Every model's text now passes the same loop guard Nemotron had: a block repeated 20 or more times collapses to one copy, and the collapse is counted in `loops`, so the warning shows.
+- **Heimdall T3 shares its Parakeet too.** Vella finds the Heimdall T3 edition beside the personal and public ones and borrows its copy of Parakeet v3 Ultra, instead of showing "Parakeet offline from Heimdall". With several editions running, the one that is running serves first; one that crashes hands over to the next at once, and a request stays with the edition it started on.
+- **Building from source keeps your permissions.** `scripts/build.sh` refuses to sign with a different certificate than the installed Vella's, because macOS silently drops the Accessibility and Microphone grants when the certificate changes. Set `VELLA_ALLOW_SIGNING_CHANGE=1` to change it on purpose.
+
 ## 2.2.2 (22 November 2026)
 
 - **A model that fits is no longer refused for memory.** On a 128 GB Mac with plenty free, Vella could say a 2.3 GB model had "~0.4 GB free" and refuse to load it. The check now counts file cache macOS can hand back and idle app memory it can compress, and keeps a safety margin of at most 2 GB instead of a tenth of your RAM. A load that would push your Mac into swap is still refused. 8 and 16 GB Macs keep the margin they had.
