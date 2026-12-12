@@ -25,6 +25,7 @@ import ApplicationServices
     private let history: PermissionPromptHistory
     private let resetRecord: () -> Void
     private let showSettings: () -> Void
+    var settleDelay: TimeInterval = 0.5
     init(
         isTrusted: @escaping () -> Bool = { AXIsProcessTrusted() }, prompt: (() -> Void)? = nil,
         history: PermissionPromptHistory? = nil, resetRecord: (() -> Void)? = nil, showSettings: (() -> Void)? = nil
@@ -54,13 +55,18 @@ import ApplicationServices
     /// untrusted, Vella clears its own row first (nothing is lost: it does not work), asks macOS again so a fresh row
     /// is registered for this build, then opens the pane where it now appears with the current signature.
     func openSettings() {
-        if !isTrusted() {
+        // Trust can lag a fresh switch-on by a moment; ask twice so a just-granted row is never cleared.
+        if !isTrusted(), !trustedAfterSettling() {
             resetRecord()
             history.markShown()
             prompt()
         }
         // Settings opens only through this explicit menu action, never an automatic retry.
         showSettings()
+    }
+    private func trustedAfterSettling() -> Bool {
+        Thread.sleep(forTimeInterval: settleDelay)
+        return isTrusted()
     }
     static func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -75,6 +81,10 @@ import ApplicationServices
         process.arguments = ["reset", "Accessibility", bundleID]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        do { try process.run(); process.waitUntilExit() } catch {}
+        do { try process.run() } catch { return }
+        // tccutil answers in milliseconds; never hold the menu action longer than a few seconds.
+        let deadline = Date().addingTimeInterval(5)
+        while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if process.isRunning { process.terminate() }
     }
 }

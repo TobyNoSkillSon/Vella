@@ -75,6 +75,7 @@ final class PermissionTests: XCTestCase {
         let permission = InsertionPermission(
             isTrusted: { false }, prompt: { calls.append("prompt") }, history: history,
             resetRecord: { calls.append("reset") }, showSettings: { calls.append("settings") })
+        permission.settleDelay = 0
         permission.openSettings()
         XCTAssertEqual(calls, ["reset", "prompt", "settings"])
     }
@@ -83,6 +84,17 @@ final class PermissionTests: XCTestCase {
         let permission = InsertionPermission(
             isTrusted: { true }, prompt: { calls.append("prompt") }, history: freshHistory(),
             resetRecord: { calls.append("reset") }, showSettings: { calls.append("settings") })
+        permission.openSettings()
+        XCTAssertEqual(calls, ["settings"])
+    }
+    /// A switch turned on a moment before the click must not be cleared while trust catches up.
+    @MainActor func testAllowClickRightAfterGrantKeepsTheNewRow() {
+        var calls: [String] = []
+        var checks = 0
+        let permission = InsertionPermission(
+            isTrusted: { checks += 1; return checks > 1 }, prompt: { calls.append("prompt") }, history: freshHistory(),
+            resetRecord: { calls.append("reset") }, showSettings: { calls.append("settings") })
+        permission.settleDelay = 0
         permission.openSettings()
         XCTAssertEqual(calls, ["settings"])
     }
