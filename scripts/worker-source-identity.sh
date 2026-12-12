@@ -11,7 +11,7 @@
 # a Worker README-only change, refresh that declared full-tree identity and its published provenance references.
 set -euo pipefail
 SOURCE=9aad75cbac72dbc650669fe227fc273414db6c63 # informational measured-defaults commit, never a reachability gate
-WORKER_CODE_TREE=1840f50de1621e331b1eebcd28ffb073f39d9d5d   # git tree of Worker/ with its README.md files removed
+WORKER_CODE_TREE=2c2614ae6cf63e2f670e3176d40b920a0c1395b8   # git tree of Worker/ with its README.md files removed
 # 5 Oct: Worker/build-split.sh weak-links swift_initBorrow for Swift >= 6.4 builds only; with Swift 6.3.3 its commands are
 # unchanged.
 PACKAGES_TREE=45ac7c981e4175cee1c61f82a930e5a0ba72c4fd
@@ -26,8 +26,10 @@ PACKAGES_TREE=45ac7c981e4175cee1c61f82a930e5a0ba72c4fd
 # 3.5 Transcribe's published figures were measured with the earlier prompt and are re-measured in the next benchmark night.
 # 8 Nov (2.2.1, later): a request's own vocabulary words (`words`) join vocabulary.json for that request; no kernel,
 # decoding or default-request change.
+# 12 Dec (2.2.3): every model's final text passes the repetition-loop guard (a block repeated 20+ times collapses to one
+# copy) and a collapse counts in `loops`; no kernel, decoding or default-request change.
 # Reported, not gated by this script: README content is outside its code pin. The citation guard gates the full HEAD tree.
-WORKER_FULL_TREE=76cd8301c9d8fdc2defbf4d7ea870197eb21e7b6   # 8 Nov: per-request vocabulary words, after the agent-friction fixes
+WORKER_FULL_TREE=054f5bde216da45a49124603e7569b9ae860e63e   # 12 Dec (2.2.3): the loop guard for every model
 # Full Worker tree the final diagnose reference was captured with (3 Oct night, before the night's README regeneration).
 HISTORICAL_WORKER_FULL_TREE=ad99ab6dfd1d039e01ac31012cbc7d08c458fd0c
 # Recorded provenance: it must differ from HISTORICAL_WORKER_FULL_TREE in Worker README.md files and build-split.sh only (checked below;
@@ -60,8 +62,10 @@ build_paths=(
 )
 # 4 Oct: pipefail-safe identity/runtime probes, including fail-closed producer errors; no compilation behaviour change.
 # 5 Oct: the build.sh runtime-symbol guard rejects only strong borrow references (Swift 6.4 builds).
+# 12 Dec (2.2.3): build.sh refuses to sign with another certificate than the installed Vella's (a signing preflight;
+# no compilation change).
 # The measured build used the old build.sh text; this pin identifies the current shipped script bytes.
-BUILD_EXPECTED=baa879823b5157546f0ce6912de8fe9b670af29e664cf5b23bdf2bbe9173149b
+BUILD_EXPECTED=dd9ce3a2d644a4a2c9a6f8469a04a4c0b80d005435fe8b0d9d2325c08368aaa1
 
 # git with the user's configuration (autocrlf, excludes, hooks) out of the hash.
 g() { git -c core.autocrlf=false -c core.excludesFile=/dev/null "$@"; }
