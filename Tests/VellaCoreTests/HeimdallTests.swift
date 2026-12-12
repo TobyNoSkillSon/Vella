@@ -205,6 +205,8 @@ final class HeimdallASRCoreTests: XCTestCase {
         XCTAssertEqual(HeimdallAnnouncement(userInfo: info), HeimdallAnnouncement(state: .ready, socket: "/x/asr.sock", model: "parakeet-v3-ultra", pid: 12, sent: 3.5))
         var alpha = info; alpha["app"] = "com.tobynoskillson.heimdall"
         XCTAssertEqual(HeimdallAnnouncement(userInfo: alpha)?.app, "com.tobynoskillson.heimdall")
+        var t3 = info; t3["app"] = "dev.heimdall.t3app"
+        XCTAssertEqual(HeimdallAnnouncement(userInfo: t3)?.app, "dev.heimdall.t3app", "a ready from Heimdall T3")
         var unknown = info; unknown["app"] = "com.example.other"
         XCTAssertNil(HeimdallAnnouncement(userInfo: unknown), "a ready from an unknown app")
         XCTAssertNil(HeimdallAnnouncement(userInfo: ["v": 2, "state": "ready", "socket": "/x"]), "another protocol version")
@@ -391,6 +393,65 @@ final class HeimdallSocketClientTests: XCTestCase {
 
 /// The "from Heimdall" row's choice rules (HeimdallSelection.swift).
 final class HeimdallSelectionTests: XCTestCase {
+    /// Toby's history (21 Nov): Vella prefers the running Heimdall, then personal, T3 and the alpha. A personal build
+    /// that crashed (no `gone`) gives way to a running Heimdall T3, and its failure goes with it; with every edition
+    /// running the personal one serves, then T3, then the alpha.
+    func testThePruneKeepsTheRunningHeimdallFirstThenPersonalT3Alpha() {
+        func r(_ app: String, _ pid: Int) -> HeimdallAnnouncement { .init(state: .ready, socket: "/\(pid)", model: HeimdallNames.sharedModel, pid: pid, app: app) }
+        var state = HeimdallBorrowState()
+        state.receive(r(HeimdallApp.publicAlpha, 30))
+        state.receive(r(HeimdallApp.t3, 20))
+        state.receive(r(HeimdallApp.personal, 10))
+        XCTAssertFalse(state.prune(running: { _ in true }), "all running: nothing dropped")
+        XCTAssertEqual(state.ready?.app, HeimdallApp.personal)
+        state.failed("connect", for: state.ready)
+        XCTAssertTrue(state.prune(running: { $0 != 10 }), "the personal build crashed")
+        XCTAssertEqual(state.ready?.app, HeimdallApp.t3, "the running Heimdall T3 serves")
+        XCTAssertFalse(state.unavailable, "the crashed one's failure goes with it")
+        XCTAssertEqual(state.socket(for: HeimdallNames.sharedModel), "/20")
+        XCTAssertTrue(state.prune(running: { $0 == 30 }))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.publicAlpha)
+        XCTAssertFalse(state.prune(running: { $0 == 30 }), "nothing more to drop")
+        state.receive(r(HeimdallApp.personal, 11))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.personal, "a restarted personal build serves again")
+        XCTAssertTrue(state.prune(running: { _ in false }))
+        XCTAssertNil(state.ready)
+    }
+    /// Review of the T3 handover (21 Nov, neon S7): a change of the Heimdall in use, by a crash or a `gone`, clears the
+    /// old one's failure reason too (status no longer shows the crashed edition's failure beside the running one); the
+    /// last Heimdall leaving keeps its reason (absent, and why the last request fell back).
+    func testAHandoverClearsTheOldHeimdallsFailureReason() {
+        func r(_ app: String, _ pid: Int) -> HeimdallAnnouncement { .init(state: .ready, socket: "/\(pid)", model: HeimdallNames.sharedModel, pid: pid, app: app) }
+        var state = HeimdallBorrowState()
+        state.receive(r(HeimdallApp.t3, 20))
+        state.receive(r(HeimdallApp.personal, 10))
+        state.failed("connect", for: state.ready)
+        state.receive(r(HeimdallApp.publicAlpha, 30))
+        XCTAssertEqual(state.lastFailure, "connect", "another edition announcing leaves it")
+        XCTAssertTrue(state.prune(running: { $0 != 10 }))
+        XCTAssertNil(state.lastFailure, "the crashed personal build's reason goes with it")
+        state.failed("timeout", for: state.ready)
+        state.receive(.init(state: .gone, socket: "", model: "", pid: 20, app: HeimdallApp.t3))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.publicAlpha)
+        XCTAssertNil(state.lastFailure, "a gone handing over clears it as well")
+        state.failed("busy", for: state.ready)
+        XCTAssertTrue(state.prune(running: { _ in false }))
+        XCTAssertEqual(state.label, "absent")
+        XCTAssertEqual(state.lastFailure, "busy", "the last one leaving keeps its reason")
+    }
+    /// A request carries its socket and that socket's pid together: the `ready` that announced the socket, whichever
+    /// edition is in use; none for a socket no running edition announces.
+    func testTheAnnouncementForASocket() {
+        func r(_ app: String, _ pid: Int) -> HeimdallAnnouncement { .init(state: .ready, socket: "/\(pid)", model: HeimdallNames.sharedModel, pid: pid, app: app) }
+        var state = HeimdallBorrowState()
+        state.receive(r(HeimdallApp.t3, 20))
+        state.receive(r(HeimdallApp.personal, 10))
+        XCTAssertEqual(state.announcement(socket: "/20")?.pid, 20)
+        XCTAssertEqual(state.announcement(socket: "/10")?.app, HeimdallApp.personal)
+        XCTAssertNil(state.announcement(socket: "/30"))
+        state.receive(.init(state: .gone, socket: "", model: "", pid: 20, app: HeimdallApp.t3))
+        XCTAssertNil(state.announcement(socket: "/20"))
+    }
     func testOnlyAUserWhoNeverChoseGetsHeimdallByDefault() {
         let fresh = Configuration(model: "")
         XCTAssertEqual(effectiveDictationSource(fresh, heimdallDetected: true), .heimdall)
@@ -442,6 +503,50 @@ final class HeimdallSelectionTests: XCTestCase {
         XCTAssertNil(HeimdallApp.projectURL([HeimdallApp.projectURLKey: "http://example.com"]), "https only")
         XCTAssertNil(HeimdallApp.projectURL([HeimdallApp.projectURLKey: "file:///etc"]))
         XCTAssertEqual(HeimdallApp.projectURL([HeimdallApp.projectURLKey: "https://example.com/h"]), URL(string: "https://example.com/h"))
-        XCTAssertEqual(HeimdallApp.bundleIdentifiers, ["dev.heimdall.app", "com.tobynoskillson.heimdall"])
+        XCTAssertEqual(HeimdallApp.bundleIdentifiers, ["dev.heimdall.app", "dev.heimdall.t3app", "com.tobynoskillson.heimdall"])
+    }
+    /// Each edition has its own fixed socket folder and its own name; an unknown app has neither a socket nor a name of
+    /// its own.
+    func testEditionSocketsAndNames() {
+        let home = "/Users/someone"
+        XCTAssertEqual(HeimdallApp.t3, "dev.heimdall.t3app")
+        XCTAssertEqual(HeimdallApp.socketPath(app: HeimdallApp.personal, home: home), "/Users/someone/Library/Application Support/Heimdall/asr.sock")
+        XCTAssertEqual(HeimdallApp.socketPath(app: HeimdallApp.t3, home: home), "/Users/someone/Library/Application Support/dev.heimdall.t3app/asr.sock")
+        XCTAssertEqual(
+            HeimdallApp.socketPath(app: HeimdallApp.publicAlpha, home: home),
+            "/Users/someone/Library/Application Support/com.tobynoskillson.heimdall/asr.sock")
+        XCTAssertNil(HeimdallApp.socketPath(app: "com.example.other", home: home))
+        let sockets = HeimdallApp.bundleIdentifiers.compactMap { HeimdallApp.socketPath(app: $0, home: home) }
+        XCTAssertEqual(Set(sockets).count, HeimdallApp.bundleIdentifiers.count, "no two editions share a socket")
+        XCTAssertEqual(HeimdallApp.name(app: HeimdallApp.personal), "Heimdall")
+        XCTAssertEqual(HeimdallApp.name(app: HeimdallApp.t3), "Heimdall T3")
+        XCTAssertEqual(HeimdallApp.name(app: HeimdallApp.publicAlpha), "Heimdall Alpha")
+        XCTAssertEqual(HeimdallApp.name(app: nil), "Heimdall")
+    }
+    /// Several editions ready: personal first, then T3, then the alpha, whatever order they announced in; one leaving
+    /// hands over to the next.
+    func testBorrowPrefersPersonalThenT3ThenAlpha() {
+        func a(_ app: String, _ pid: Int, _ state: HeimdallAnnouncement.State = .ready) -> HeimdallAnnouncement {
+            .init(state: state, socket: state == .ready ? "/\(pid)" : "", model: HeimdallNames.sharedModel, pid: pid, app: app)
+        }
+        var state = HeimdallBorrowState()
+        state.receive(a(HeimdallApp.publicAlpha, 1))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.publicAlpha)
+        state.receive(a(HeimdallApp.t3, 2))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.t3, "T3 before the alpha")
+        XCTAssertEqual(state.socket(for: HeimdallNames.sharedModel), "/2")
+        state.receive(a(HeimdallApp.personal, 3))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.personal, "personal before T3")
+        state.receive(a(HeimdallApp.t3, 2))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.personal, "T3 announcing again changes nothing")
+        state.receive(a(HeimdallApp.personal, 3, .gone))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.t3)
+        XCTAssertEqual(HeimdallApp.name(app: state.ready?.app), "Heimdall T3")
+        state.failed("busy", for: state.ready)
+        state.receive(a(HeimdallApp.publicAlpha, 1))
+        XCTAssertTrue(state.unavailable, "the alpha announcing does not clear T3's failure")
+        state.receive(a(HeimdallApp.t3, 2, .gone))
+        XCTAssertEqual(state.ready?.app, HeimdallApp.publicAlpha)
+        XCTAssertFalse(state.unavailable, "a change of Heimdall clears the old one's failure")
     }
 }

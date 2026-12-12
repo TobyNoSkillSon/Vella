@@ -37,10 +37,12 @@ public struct HeimdallAnnouncement: Equatable, Sendable {
 
 /// Whether a dictation borrows Heimdall's model. Pure state; the app feeds it announcements and failures.
 public struct HeimdallBorrowState: Equatable, Sendable {
-    /// Each edition's last `ready` (a Mac can run the personal build and the public alpha side by side).
+    /// Each edition's last `ready` (a Mac can run the personal build, Heimdall T3 and the public alpha side by side).
     public private(set) var readies: [String: HeimdallAnnouncement] = [:]
-    /// The `ready` Vella uses: the personal edition's when both are ready, else the one that is (nil: absent, or gone).
-    public var ready: HeimdallAnnouncement? { readies[HeimdallApp.personal] ?? readies[HeimdallApp.publicAlpha] }
+    /// The `ready` Vella uses: the first ready edition in `HeimdallApp.bundleIdentifiers` order (personal, then T3,
+    /// then the alpha); nil: absent, or gone. The app drops a crashed edition's `ready` first (`prune`), so the
+    /// running Heimdall serves before any order applies.
+    public var ready: HeimdallAnnouncement? { HeimdallApp.bundleIdentifiers.lazy.compactMap { readies[$0] }.first }
     /// A request failed since that `ready`: Vella's own model serves until the next one.
     public private(set) var unavailable = false
     public private(set) var lastFailure: String?
@@ -57,11 +59,32 @@ public struct HeimdallBorrowState: Equatable, Sendable {
             readies[app] = nil
         }
         // A failure belongs to the Heimdall in use: a new `ready` from it, or a change to another one, clears it; the
-        // other edition announcing leaves it standing.
-        if (announcement.state == .ready && ready?.app == app) || before?.app != ready?.app || before?.pid != ready?.pid {
+        // other edition announcing leaves it standing. The last one leaving keeps its reason (status: absent, and why).
+        let handover = before?.app != ready?.app || before?.pid != ready?.pid
+        if (announcement.state == .ready && ready?.app == app) || handover {
             unavailable = false
-            if announcement.state == .ready { lastFailure = nil }
+            if announcement.state == .ready || ready != nil { lastFailure = nil }
         }
+    }
+    /// Drops each edition's `ready` whose process no longer runs (a crash posts no `gone`), so the Heimdall in use is a
+    /// running one: the running edition first, then personal, T3 and the alpha among those that run. A change of the
+    /// Heimdall in use clears the old one's failure and its reason, as a `gone` does. Returns whether the Heimdall in use
+    /// changed.
+    @discardableResult
+    public mutating func prune(running: (Int) -> Bool) -> Bool {
+        let before = ready
+        for (app, announcement) in readies {
+            if let pid = announcement.pid, !running(pid) { readies[app] = nil }
+        }
+        guard before?.app != ready?.app || before?.pid != ready?.pid else { return false }
+        unavailable = false
+        if ready != nil { lastFailure = nil }
+        return true
+    }
+    /// The announced `ready` whose socket this is (the one in use first), or nil when no running edition announced it:
+    /// a request carries that socket and its pid together, whatever another edition announces meanwhile.
+    public func announcement(socket: String) -> HeimdallAnnouncement? {
+        HeimdallApp.bundleIdentifiers.lazy.compactMap { readies[$0] }.first { $0.socket == socket }
     }
     /// A request to `announcement`'s Heimdall failed. A failure from an earlier Heimdall (it restarted and announced
     /// again while the request ran), or from the other edition, leaves the one in use available.
@@ -306,7 +329,8 @@ public struct HeimdallStatus: Codable, Equatable, Sendable {
     public var borrowing: Bool
     /// Why the last request fell back (connect, timeout, busy, invalid_reply…).
     public var last_failure: String?
-    /// The edition in use (`dev.heimdall.app`, or `com.tobynoskillson.heimdall` for Heimdall Alpha).
+    /// The edition in use (`dev.heimdall.app`, `dev.heimdall.t3app` for Heimdall T3, or `com.tobynoskillson.heimdall`
+    /// for Heimdall Alpha).
     public var app: String?
     public init(state: String, socket: String? = nil, model: String? = nil, pid: Int? = nil, borrowing: Bool, last_failure: String? = nil, app: String? = nil) {
         self.state = state; self.socket = socket; self.model = model; self.pid = pid; self.borrowing = borrowing; self.last_failure = last_failure; self.app = app

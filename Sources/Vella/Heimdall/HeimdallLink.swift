@@ -75,7 +75,7 @@ import VellaCore
     }
     /// Which announced `ready`s Vella will send audio to (any local process can post the notification): the announcing
     /// edition's own fixed socket path, a socket owned by this user and closed to others, from a process signed as that
-    /// edition. So the personal build and the public alpha can never be taken for each other.
+    /// edition. So no edition (personal, T3, public alpha) can ever be taken for another.
     var acceptAnnouncement: (HeimdallAnnouncement) -> Bool = { HeimdallLink.trusted($0) }
     nonisolated static func trusted(
         _ a: HeimdallAnnouncement, home: String = NSHomeDirectory(),
@@ -141,16 +141,59 @@ import VellaCore
         installed = findInstalled()
         reevaluate()
     }
+    /// Before the menu or the Models table shows Heimdall: whether it is installed, and a crashed edition dropped.
     func refreshInstalled() {
         let now = findInstalled()
-        guard now != installed else { return }
+        let handover = prune()
+        guard handover || now != installed else { return }
         installed = now
-        reevaluate(residency: false)
+        reevaluate(residency: handover)
     }
     /// Heimdall's app is on this Mac, or its model answered (a development build outside Applications).
     var detected: Bool { installed || answered }
     /// Whether the announcing process still runs (a crash posts no `gone`).
     var processAlive: (Int) -> Bool = { pid in kill(pid_t(pid), 0) == 0 || errno == EPERM }
+    /// Drops a crashed edition's `ready` (`HeimdallBorrowState.prune`; `exited`: a process known to have exited), so a
+    /// running Heimdall T3 or alpha serves instead of a personal build that is gone; the borrow follows when the Heimdall
+    /// in use changed. Called where state may change: an edition's process exiting (`watchExit`), the menu or the Models
+    /// table opening, and the start of a dictation or file request; never from a getter a view or menu reads.
+    func refresh(exited: Int? = nil) {
+        if prune(exited: exited) { reevaluate() } else { syncExitWatches() }
+    }
+    /// Whether the Heimdall in use changed.
+    private func prune(exited: Int? = nil) -> Bool {
+        let alive = processAlive
+        return borrow.prune(running: { $0 != exited && alive($0) })
+    }
+    /// Watches a running edition's process (DispatchSource process exit) and calls back on the main actor when it exits,
+    /// so a crash hands over at once, with no request or UI activity; the returned token stops watching when released.
+    /// Tests inject.
+    var watchExit: (_ pid: Int, _ exited: @escaping @MainActor () -> Void) -> AnyObject? = { HeimdallLink.processExitWatch(pid: $0, exited: $1) }
+    private var exitWatches: [Int: AnyObject] = [:]
+    /// One watch per announced pid; none left over for an edition that left.
+    private func syncExitWatches() {
+        let pids = Set(borrow.readies.values.compactMap(\.pid))
+        for pid in exitWatches.keys where !pids.contains(pid) { exitWatches[pid] = nil }
+        for pid in pids where exitWatches[pid] == nil {
+            exitWatches[pid] = watchExit(pid) { [weak self] in
+                self?.exitWatches[pid] = nil
+                self?.refresh(exited: pid)
+            }
+        }
+    }
+    private final class ExitWatch {
+        let source: DispatchSourceProcess
+        init(_ source: DispatchSourceProcess) { self.source = source }
+        deinit { source.cancel() }
+    }
+    /// The default `watchExit`. A process that already exited is reported at once (libdispatch's synthetic exit).
+    nonisolated static func processExitWatch(pid: Int, exited: @escaping @MainActor () -> Void) -> AnyObject? {
+        let source = DispatchSource.makeProcessSource(identifier: pid_t(pid), eventMask: .exit, queue: .main)
+        source.setEventHandler { MainActor.assumeIsolated { exited() } }
+        source.resume()
+        return ExitWatch(source)
+    }
+    /// Pure: reading it changes nothing (the menu and the Models row read it while they draw).
     var presence: HeimdallPresence {
         let answering = borrow.ready.map { $0.pid.map(processAlive) ?? true } ?? false
         return .of(installed: installed || answered, ready: answering, unavailable: borrow.unavailable)
@@ -162,6 +205,8 @@ import VellaCore
     /// Heimdall's state changed (`residency`: tell the runtime, which unloads Vella's copy or restores its launch set),
     /// or the selection did (state only: a model the user just chose and loaded is theirs until Heimdall next announces).
     func reevaluate(residency: Bool = true) {
+        borrow.prune(running: processAlive)
+        syncExitWatches()
         let before = borrowingFamily
         borrowingFamily = heimdallChosen && borrow.socket(for: HeimdallNames.sharedModel) != nil ? HeimdallNames.sharedModel : nil
         if residency, borrowingFamily != before { onBorrowChange?(borrowingFamily, before) }
@@ -176,9 +221,11 @@ import VellaCore
                 last_failure: borrow.lastFailure, app: ready?.app))
     }
 
-    /// The socket a dictation recorded with `config` goes to, or nil for Vella's own model.
+    /// The socket a dictation recorded with `config` goes to, or nil for Vella's own model. Called as a request starts,
+    /// so it drops a crashed edition first.
     func socket(for config: Configuration) -> String? {
         if labRoute == .own { return nil }
+        refresh()
         guard config.mode == .dictation else { return nil }
         if labRoute == .heimdall { return borrow.ready?.socket }
         guard source(for: config) == .heimdall else { return nil }
@@ -193,6 +240,19 @@ import VellaCore
         pinned.dictationSource = .heimdall
         pinned.model = ownSharedModelPath() ?? ""
         return pinned
+    }
+    /// The socket an API file request for `api` goes to, or nil for Vella's own model: the same live choice as
+    /// dictation (a crashed edition dropped first), only when that loses nothing (no added words; no vocabulary of the
+    /// user's to apply, unless only Heimdall's copy exists, where it cannot apply either way). Never in lab runs.
+    func fileSocket(for api: APIModel, options: TranscriptionOptions, vocabularyWords: () -> Int?) -> String? {
+        guard labRoute == nil else { return nil }
+        refresh()
+        if api.heimdallOnly { return options.words.isEmpty ? borrow.socket(for: api.id) : nil }
+        guard
+            APITranscriber.sharesHeimdall(
+                model: api.id, options: options, borrowing: borrowingFamily, vocabularyWords: options.vocabulary ? vocabularyWords() : 0)
+        else { return nil }
+        return borrow.socket(for: api.id)
     }
     /// The menu header while Heimdall's row is the choice: "Parakeet v3 Ultra via Heimdall", or "… · Heimdall offline".
     var borrowLabel: String? {
@@ -227,13 +287,18 @@ import VellaCore
         }
     }
     private func attempt(samples: [Float], socket: String, marksFailure: Bool) async throws -> String {
-        let asked = borrow.ready
+        // The socket and its pid stay together: the `ready` that announced this socket, looked up again on each attempt
+        // (a restart of that edition announces a new pid at the same path), never the pid of another edition that
+        // became the one in use meanwhile. A socket no running edition announces any more is not connected to, and its
+        // failure is not the one in use's.
+        let asked = borrow.announcement(socket: socket)
+        if labRoute == nil, asked == nil { throw HeimdallASRError.connect("gone") }
         do {
             // Just before connecting: still a socket owned by this user, closed to others, not a link (lab runs name
             // their own socket).
             if labRoute == nil, !heimdallSocketAcceptable(socket, expected: socket) { throw HeimdallASRError.connect("socket") }
             let start = ProcessInfo.processInfo.systemUptime
-            let reply = try await exchange(socket, samples, asked?.socket == socket ? asked?.pid.map { Int32($0) } : nil)
+            let reply = try await exchange(socket, samples, asked?.pid.map { Int32($0) })
             let end = ProcessInfo.processInfo.systemUptime
             lastExchange = ((end - start) * 1000, reply.queueMs, reply.decodeMs, start, end)
             return reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
