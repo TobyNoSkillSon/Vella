@@ -65,4 +65,25 @@ final class PermissionTests: XCTestCase {
         XCTAssertFalse(InsertionPermission(isTrusted: { false }, prompt: { prompts += 1 }, history: history).ensure())
         XCTAssertEqual(prompts, 0)
     }
+    /// Regression: a row registered by an earlier, differently signed build stays "on" in System Settings but never
+    /// matches (tccd -67050). The explicit allow click must clear Vella's row and register a fresh one, even when the
+    /// first-setup prompt was already shown.
+    @MainActor func testAllowClickWhileUntrustedResetsStaleRowThenPromptsAgain() {
+        var calls: [String] = []
+        let history = freshHistory()
+        history.markShown()
+        let permission = InsertionPermission(
+            isTrusted: { false }, prompt: { calls.append("prompt") }, history: history,
+            resetRecord: { calls.append("reset") }, showSettings: { calls.append("settings") })
+        permission.openSettings()
+        XCTAssertEqual(calls, ["reset", "prompt", "settings"])
+    }
+    @MainActor func testAllowClickWhileTrustedNeverResets() {
+        var calls: [String] = []
+        let permission = InsertionPermission(
+            isTrusted: { true }, prompt: { calls.append("prompt") }, history: freshHistory(),
+            resetRecord: { calls.append("reset") }, showSettings: { calls.append("settings") })
+        permission.openSettings()
+        XCTAssertEqual(calls, ["settings"])
+    }
 }

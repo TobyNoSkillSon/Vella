@@ -23,12 +23,16 @@ import ApplicationServices
     private let isTrusted: () -> Bool
     private let prompt: () -> Void
     private let history: PermissionPromptHistory
+    private let resetRecord: () -> Void
+    private let showSettings: () -> Void
     init(
         isTrusted: @escaping () -> Bool = { AXIsProcessTrusted() }, prompt: (() -> Void)? = nil,
-        history: PermissionPromptHistory? = nil
+        history: PermissionPromptHistory? = nil, resetRecord: (() -> Void)? = nil, showSettings: (() -> Void)? = nil
     ) {
         self.isTrusted = isTrusted
         self.history = history ?? PermissionPromptHistory.persistent()
+        self.resetRecord = resetRecord ?? InsertionPermission.resetOwnAccessibilityRecord
+        self.showSettings = showSettings ?? InsertionPermission.openAccessibilitySettings
         self.prompt =
             prompt ?? {
                 let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -44,10 +48,33 @@ import ApplicationServices
         }
         return isTrusted()
     }
+    /// The explicit "allow Vella" click. macOS keeps an Accessibility row's code requirement from the build that
+    /// first registered it, and the System Settings switch only flips that row: after a signing change (an Apple
+    /// Development or ad-hoc build, then the release identity) the switch shows on while every check fails. While
+    /// untrusted, Vella clears its own row first (nothing is lost: it does not work), asks macOS again so a fresh row
+    /// is registered for this build, then opens the pane where it now appears with the current signature.
     func openSettings() {
+        if !isTrusted() {
+            resetRecord()
+            history.markShown()
+            prompt()
+        }
         // Settings opens only through this explicit menu action, never an automatic retry.
+        showSettings()
+    }
+    static func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+    /// Clears only this app's own Accessibility row; `tccutil` needs no privileges for the caller's bundle.
+    static func resetOwnAccessibilityRecord() {
+        guard let bundleID = Bundle.main.bundleIdentifier, bundleID.hasPrefix("dev.vella.") else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", "Accessibility", bundleID]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run(); process.waitUntilExit() } catch {}
     }
 }

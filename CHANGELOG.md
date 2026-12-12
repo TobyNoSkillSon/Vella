@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.4 (unreleased)
+
+- **Allowing Accessibility works after a signing change.** macOS remembers the signature of the Vella build that first asked for Accessibility, and its switch in System Settings only turns that old entry on and off. After a move from a development-signed Vella to a release one, the switch showed on while Vella still said "Accessibility is off". Choosing **Accessibility is off — allow Vella in Settings** now clears Vella's own entry and asks macOS again, so the Vella in the list is the one you are running; turn it on once.
+
 ## 2.2.3 (12 December 2026)
 
 - **Repeated phrases are caught for every model.** Qwen3-ASR and the other models could repeat a short phrase to the end of a segment without Vella noticing. Every model's text now passes the same loop guard Nemotron had: a block repeated 20 or more times collapses to one copy, and the collapse is counted in `loops`, so the warning shows.
