@@ -91,8 +91,12 @@ final class PermissionTests: XCTestCase {
     @MainActor func testAllowClickRightAfterGrantKeepsTheNewRow() {
         var calls: [String] = []
         var checks = 0
+        let trustArrivesLate = {
+            checks += 1
+            return checks > 1
+        }
         let permission = InsertionPermission(
-            isTrusted: { checks += 1; return checks > 1 }, prompt: { calls.append("prompt") }, history: freshHistory(),
+            isTrusted: trustArrivesLate, prompt: { calls.append("prompt") }, history: freshHistory(),
             resetRecord: { calls.append("reset") }, showSettings: { calls.append("settings") })
         permission.settleDelay = 0
         permission.openSettings()
